@@ -182,7 +182,9 @@ Patch authors publish either Morphe bundles (`.mpp`) or Reseam bundles (`.reseam
 
 Add `TG_TOKEN` (bot token from @BotFather) and `TG_CHAT` (chat/channel id such as `-1001234567890`, or `@channelname`; the bot must be an admin of the channel) as repository secrets.
 
-The normal Bot API only accepts files up to **50 MB**, which is too small for YouTube and most modules. To send files up to **2 GB**, also add:
+The normal Bot API only accepts files up to **50 MB**, which is too small for YouTube and most modules. With only `TG_TOKEN` and `TG_CHAT`, files up to 50 MB are uploaded and every larger file is posted as a message with a **download button that links to the GitHub release asset**. No extra setup is needed, and it works for every release.
+
+To upload large files directly into Telegram instead (up to 2 GB), optionally add:
 
 - `TG_API_ID` and `TG_API_HASH` (see [Creating your Telegram application](https://core.telegram.org/api/obtaining_api_id)):
   1. Open [my.telegram.org](https://my.telegram.org) and enter your phone number in international format. Telegram sends the login code **inside the Telegram app** (not by SMS). Only you type it; never share it.
@@ -190,7 +192,9 @@ The normal Bot API only accepts files up to **50 MB**, which is too small for Yo
   3. Copy **App api_id** (a number) and **App api_hash**. Telegram says not to share the api_hash, and it can't be revoked, so put it only into GitHub secrets.
   4. In the repository: **Settings → Secrets and variables → Actions → New repository secret**, once for `TG_API_ID` and once for `TG_API_HASH`. Leave `TG_TOKEN` and `TG_CHAT` as they are.
 
-The bot then uploads over Telegram's MTProto protocol with [Telethon](https://docs.telethon.dev) (`client.start(bot_token=...)`), still as your bot, so files up to about 2 GB work. The api_id/api_hash only identify the "app"; no user account session is created or stored. Secrets are passed as environment variables and never printed. Without these two secrets, files over 50 MB (the Bot API limit) are skipped with a warning.
+The bot then uploads over Telegram's MTProto protocol with [Telethon](https://docs.telethon.dev) (`client.start(bot_token=...)`), still as your bot, so files up to about 2 GB work. The api_id/api_hash only identify the "app"; no user account session is created or stored. Secrets are passed as environment variables and never printed. Without these two secrets, files over 50 MB (the Bot API limit) are sent as GitHub download links.
+
+> If my.telegram.org doesn't open in your country, keep using the download-link mode above; it needs no API credentials. The API credentials can only be created by the account owner on my.telegram.org (the login code is sent to your Telegram app and must not be shared), so get them only from a network where that site opens for you.
 
 8. 🔑 **Keystore**:
 

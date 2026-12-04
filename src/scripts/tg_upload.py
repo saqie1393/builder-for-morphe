@@ -17,6 +17,9 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import quote
+
+from curl_cffi import requests as curl_requests
 
 from src.core.logger import abort, epr, pr, wpr
 
@@ -38,12 +41,44 @@ def _collect(directory: Path) -> list[Path]:
 def _caption(file: Path, tag: str) -> str:
     return f"{file.name}\n{tag}" if tag else file.name
 
+def _release_url(file: Path, tag: str) -> str:
+    repo = os.getenv("GITHUB_REPOSITORY", "")
+    if not repo or not tag:
+        return ""
+    return f"https://github.com/{repo}/releases/download/{quote(tag)}/{quote(file.name)}"
+
+def _send_download_links(files: list[Path], token: str, chat: str, tag: str) -> bool:
+    """For files the Bot API can't upload: one message with a GitHub download button per file."""
+    buttons: list[list[dict[str, str]]] = []
+    lines = [f"📦 {tag or 'New build'}: these files are larger than Telegram's 50 MB bot upload limit. Download them from GitHub:"]
+    for f in files:
+        url = _release_url(f, tag)
+        lines.append(f"• {f.name} ({_mb(f.stat().st_size)})")
+        if url:
+            label = f.name if len(f.name) <= 48 else f"{f.name[:45]}..."
+            buttons.append([{"text": f"⬇️ {label}", "url": url}])
+    payload: dict[str, object] = {"chat_id": _chat_target(chat), "text": "\n".join(lines), "link_preview_options": {"is_disabled": True}}
+    if buttons:
+        payload["reply_markup"] = {"inline_keyboard": buttons}
+    try:
+        with curl_requests.Session() as session:
+            resp = session.post(f"https://api.telegram.org/bot{token}/sendMessage", json=payload, timeout=(5, 20))
+        if resp.status_code == 200:
+            pr(f"Sent download links for {len(files)} large file(s)")
+            return True
+        epr(f"Telegram API error {resp.status_code} while sending download links: {resp.text[:300]}")
+    except Exception as exc:
+        epr(f"Could not send download links: {exc}")
+    return False
+
 def _upload_bot_api(files: list[Path], token: str, chat: str, tag: str) -> tuple[int, int]:
     failed = skipped = 0
+    too_big: list[Path] = []
     for f in files:
         size = f.stat().st_size
         if size > _BOT_API_LIMIT:
-            wpr(f"Skipping '{f.name}' ({_mb(size)}): over the Bot API 50 MB limit. Set TG_API_ID and TG_API_HASH to send files up to 2 GB")
+            wpr(f"'{f.name}' ({_mb(size)}) is over the Bot API 50 MB limit: sending a download link instead (TG_API_ID/TG_API_HASH allow direct uploads up to 2 GB)")
+            too_big.append(f)
             skipped += 1
             continue
 
@@ -57,6 +92,9 @@ def _upload_bot_api(files: list[Path], token: str, chat: str, tag: str) -> tuple
         if result.stdout.strip() != "200":
             failed += 1
             epr(f"Failed to send '{f.name}' (HTTP {result.stdout.strip() or '?'}) {result.stderr.strip()}")
+    if too_big and not _send_download_links(too_big, token, chat, tag):
+        failed += len(too_big)
+        skipped -= len(too_big)
     return failed, skipped
 
 async def _upload_mtproto(files: list[Path], token: str, chat: str, api_id: int, api_hash: str, tag: str) -> tuple[int, int]:
@@ -111,14 +149,14 @@ def main() -> None:
             abort("TG_API_ID must be a number")
         failed, skipped = asyncio.run(_upload_mtproto(files, token, chat, int(api_id), api_hash, tag))
     else:
-        wpr("TG_API_ID/TG_API_HASH not set: using Bot API, files over 50 MB will be skipped")
+        pr("TG_API_ID/TG_API_HASH not set: using the Bot API (files over 50 MB are posted as GitHub download links)")
         failed, skipped = _upload_bot_api(files, token, chat, tag)
 
     if failed:
         abort(f"{failed} file(s) failed to upload")
     sent = len(files) - failed - skipped
     if skipped:
-        wpr(f"Sent {sent} file(s) to Telegram, skipped {skipped} (too large)")
+        pr(f"Sent {sent} file(s) to Telegram, {skipped} large file(s) as download links")
     else:
         pr(f"All {sent} file(s) sent to Telegram")
 
