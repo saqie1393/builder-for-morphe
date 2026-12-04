@@ -1,7 +1,13 @@
 # Configuration guide: https://github.com/nvbangg/builder-for-morphe/blob/main/CONTRIBUTING.md
 
 strict-sigcheck = false
-# build-mode = "apk"   # "apk" (non-root), "module" (root: Magisk/KernelSU/APatch) or "both". Can also be set per app.
+# Every enabled app is built in both variants, each in its own CI job:
+#   non-root: an installable APK (YouTube apps use GmsCore support, so install MicroG-RE too)
+#   root:     a Magisk/KernelSU/APatch module that mounts the patched APK over the stock app
+# Apps whose stock APK is only offered as a split bundle (.apkm) can't be root modules: their root job
+# says so and builds nothing. Set build-mode per app to override: "apk" (non-root only),
+# "module" (root only) or "both". 'root-patcher-args' (per app) replaces patcher-args for root builds.
+build-mode = "both"
 # patcher = "auto"     # "auto" picks Morphe for .mpp patch releases and Reseam for .reseam ones. Can also be set per app.
 # reseam-cli-version = "latest"   # Reseam CLI release from github:reseam/reseam ("latest" or a tag like "v1.4.0")
 
@@ -30,6 +36,9 @@ patcher-args = """
     -e 'Theme' -OdarkThemeColor='#FF000000' \
     -e 'Settings for YouTube' -OrvxSettingsLabel='ReVanced Extended'
     """
+# Root builds use the same patches. Reseam leaves out, by itself, the patches a mounted app can't use
+# (GmsCore support and others that edit AndroidManifest.xml). To use other args for root only:
+# root-patcher-args = "-e 'Return YouTube Username'"
 
 
 [YouTube-anddea.patches]               
@@ -57,8 +66,9 @@ patcher-args = """
 "github:anddea/revanced-patches" = { version = "v4.4.0-dev.9", exclude = ["Visual preferences icons for YouTube"] }
 
 # YouTube Music with anddea patches (Reseam for v5+, Morphe for v4.x)
+# Patch selection: anddea's recommended patches (GmsCore support on non-root, left out of root builds).
 [YT-Music-anddea]
-enabled = false
+enabled = true
 app-name = "YT Music"
 brand = "ReVanced-Extended"
 apkmirror-dlurl = "https://www.apkmirror.com/apk/google-inc/youtube-music"

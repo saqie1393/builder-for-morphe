@@ -28,11 +28,14 @@ CONFIG_PATH: Path = Path("config.toml")
 SOURCES: tuple[str, ...] = ("apkmirror", "github")
 VALID_ARCHES: frozenset[str] = frozenset({"both", "all", "arm64-v8a", "armeabi-v7a", "x86_64", "x86"})
 VALID_BUILD_MODES: frozenset[str] = frozenset({"apk", "module", "both"})
+# Build variants: "nonroot" = installable APK (build-mode apk), "root" = Magisk/KernelSU/APatch module (build-mode module)
+VARIANTS: tuple[str, ...] = ("nonroot", "root")
+_VARIANTS_BY_MODE: dict[str, tuple[str, ...]] = {"apk": ("nonroot",), "module": ("root",), "both": ("nonroot", "root")}
 VALID_PATCHERS: frozenset[str] = frozenset({"auto", "morphe", "reseam"})
 _KNOWN_APP_KEYS: frozenset[str] = frozenset({
     "app-name", "brand", "arch", "dpi", "version", "patcher-args", "patches", "exclusive-patches",
     "cli-source", "cli-version", "skip-sigcheck", "enabled", "changelog-keywords", "build-mode",
-    "patcher", "reseam-cli-source", "reseam-cli-version",
+    "patcher", "reseam-cli-source", "reseam-cli-version", "root-patcher-args",
     *(f"{src}-dlurl" for src in SOURCES),
 })
 
@@ -76,6 +79,18 @@ class AppEntry:
     patcher: str = "auto"
     reseam_cli_source: str = "github:reseam/reseam"
     reseam_cli_version: str = "latest"
+    # patcher-args for the root (module) variant; None = same as patcher_args
+    root_patcher_args: list[str] | None = None
+
+    @property
+    def variants(self) -> tuple[str, ...]:
+        return _VARIANTS_BY_MODE[self.build_mode]
+
+def variant_build_mode(variant: str) -> str:
+    """build-mode that builds only the given variant."""
+    if variant not in VARIANTS:
+        raise ValueError(f"Unknown variant '{variant}'. Valid: {', '.join(VARIANTS)}")
+    return "apk" if variant == "nonroot" else "module"
 
 def load_toml(path: Path) -> dict[str, object]:
     with path.open("rb") as fp:
@@ -181,5 +196,6 @@ def parse_app_entries(data: dict[str, object], main: Config) -> list[AppEntry]:
             patcher=_parse_patcher(t.get("patcher", main.patcher), table_name),
             reseam_cli_source=str(t.get("reseam-cli-source", main.reseam_cli_source)),
             reseam_cli_version=str(t.get("reseam-cli-version", main.reseam_cli_version)),
+            root_patcher_args=shlex.split(str(t["root-patcher-args"])) if "root-patcher-args" in t else None,
         ))
     return entries

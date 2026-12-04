@@ -25,7 +25,7 @@ def _parse_log_file(log: Path, green_lines: list[str], collected: list[str]) -> 
     microg_line = ""
     lines = [s for ln in log.read_text(encoding="utf-8").splitlines() if (s := ln.strip())]
     for i, line in enumerate(lines):
-        if line.startswith("- 🟢"):
+        if line.startswith(("- 🟢", "- ⚪")):  # built, or variant not supported by the app
             green_lines.append(f"{line}  ")
         elif not microg_line and line.startswith("▶️") and "MicroG" in line:
             microg_line = line

@@ -1,0 +1,81 @@
+# One-time setup of the permanent Reseam signing key, done entirely on GitHub (no PC needed).
+#
+# Reseam builds (anddea v5+: YouTube, YT Music) must always be signed with the same key, or a new
+# build can't be installed over the old one. This workflow creates that key (ECDSA P-256, the only
+# kind Reseam signs with) on the GitHub runner and saves it straight into the repository secrets
+# RESEAM_KEYSTORE_BASE64 and RESEAM_KEYSTORE_PASS. The key and password are masked, never printed,
+# never uploaded as an artifact, and deleted from the runner at the end.
+#
+# GitHub's built-in GITHUB_TOKEN is not allowed to write secrets, so this needs a token that is:
+#   1. github.com (mobile browser works) > Settings > Developer settings > Personal access tokens >
+#      Fine-grained tokens > Generate new token
+#      - Expiration: 7 days   - Repository access: Only select repositories > this repository
+#      - Repository permissions: Secrets = Read and write   (nothing else)
+#   2. This repository > Settings > Secrets and variables > Actions > New repository secret
+#      Name: SECRETS_PAT   Secret: the token
+#   3. Actions > "Setup signing key" > Run workflow (the GitHub mobile app can do this too)
+#   4. Afterwards delete the SECRETS_PAT secret and the token: they are not needed any more.
+name: Setup signing key
+on:
+  workflow_dispatch:
+    inputs:
+      overwrite:
+        description: 'Replace an existing key (builds signed with the old key must then be uninstalled once)'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  reseam-key:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check prerequisites
+        env:
+          HAS_PAT: ${{ secrets.SECRETS_PAT != '' }}
+          HAS_KEY: ${{ secrets.RESEAM_KEYSTORE_BASE64 != '' }}
+          OVERWRITE: ${{ inputs.overwrite }}
+        run: |
+          if [ "$HAS_PAT" != "true" ]; then
+            echo "::error title=SECRETS_PAT missing::Add a fine-grained token with 'Secrets: Read and write' for this repository as the SECRETS_PAT secret (see the top of setup-signing.yml)"
+            exit 1
+          fi
+          if [ "$HAS_KEY" = "true" ] && [ "$OVERWRITE" != "true" ]; then
+            echo "::error title=Key already exists::RESEAM_KEYSTORE_BASE64 is already set. Nothing was changed. Run again with 'overwrite' only if you really want a new key"
+            exit 1
+          fi
+
+      - name: Create the key and save it as repository secrets
+        env:
+          GH_TOKEN: ${{ secrets.SECRETS_PAT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          WORK="$(mktemp -d "$RUNNER_TEMP/reseam-key.XXXXXX")"
+          trap 'rm -rf "$WORK"' EXIT
+
+          RSM_PASS="$(openssl rand -base64 32 | tr -dc 'A-Za-z0-9' | head -c 32)"
+          echo "::add-mask::$RSM_PASS"
+          export RSM_PASS
+
+          keytool -genkeypair -alias reseam -keyalg EC -groupname secp256r1 -sigalg SHA256withECDSA \
+            -validity 36500 -dname "CN=builder-for-morphe" -storetype PKCS12 \
+            -keystore "$WORK/reseam.p12" -storepass:env RSM_PASS -keypass:env RSM_PASS >/dev/null 2>&1
+
+          # Check the keystore opens with the password and holds a 256-bit EC key
+          keytool -list -v -keystore "$WORK/reseam.p12" -storetype PKCS12 -storepass:env RSM_PASS > "$WORK/info.txt"
+          grep -q "256-bit EC" "$WORK/info.txt" || { echo "::error::Generated key is not ECDSA P-256"; exit 1; }
+
+          base64 -w 0 "$WORK/reseam.p12" | gh secret set RESEAM_KEYSTORE_BASE64 --repo "$GITHUB_REPOSITORY"
+          printf '%s' "$RSM_PASS" | gh secret set RESEAM_KEYSTORE_PASS --repo "$GITHUB_REPOSITORY"
+
+          # The certificate fingerprint is public information (it is in every signed APK)
+          FP="$(grep -m1 'SHA256:' "$WORK/info.txt" | sed 's/.*SHA256: *//')"
+          {
+            echo "### Reseam signing key saved"
+            echo "Secrets RESEAM_KEYSTORE_BASE64 and RESEAM_KEYSTORE_PASS were set."
+            echo "Certificate SHA-256: \`$FP\`"
+            echo "Now delete the SECRETS_PAT secret and revoke the token."
+          } >> "$GITHUB_STEP_SUMMARY"

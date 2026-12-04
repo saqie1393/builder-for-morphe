@@ -37,6 +37,11 @@ get_base_path() {
   pm path "$PKG_NAME" 2>/dev/null | grep -m1 'base\\.apk' | sed 's/^package://'
 }
 
+# Number of APKs the app is installed from: more than 1 = split install (Play Store)
+count_apks() {
+  pm path "$PKG_NAME" 2>/dev/null | grep -c '^package:'
+}
+
 get_installed_ver() {
   dumpsys package "$PKG_NAME" 2>/dev/null | grep -m1 'versionName=' | sed 's/.*versionName=//'
 }
@@ -55,10 +60,14 @@ ui_print "- Patched version: $PKG_VER"
 
 unmount_all
 INS_VER=$(get_installed_ver)
+APK_COUNT=$(count_apks)
 
-if [ "$INS_VER" != "$PKG_VER" ]; then
+# The patched APK is a full APK: it can only replace the app when the app is installed from
+# one full APK too. A Play Store install is split (base + config APKs), so it is replaced by
+# the stock full APK this module carries (same developer signature, data is kept).
+if [ "$INS_VER" != "$PKG_VER" ] || [ "${APK_COUNT:-0}" -gt 1 ]; then
   if [ -f "$MODPATH/stock.apk" ]; then
-    ui_print "- Installed version: ${INS_VER:-none}, installing stock $PKG_VER"
+    ui_print "- Installed: ${INS_VER:-none} (${APK_COUNT:-0} APK files), installing stock $PKG_VER (1 full APK)"
     TMP_APK=/data/local/tmp/morphe-stock-$$.apk
     cp -f "$MODPATH/stock.apk" "$TMP_APK"
     chmod 644 "$TMP_APK"
@@ -79,6 +88,9 @@ rm -f "$MODPATH/stock.apk"
 
 if [ "$INS_VER" != "$PKG_VER" ]; then
   abort "! Version mismatch after install (installed: ${INS_VER:-none}, needed: $PKG_VER)"
+fi
+if [ "$(count_apks)" -gt 1 ]; then
+  abort "! $PKG_NAME is still a split install, the patched APK can't be mounted over it"
 fi
 
 BASEPATH=$(get_base_path)
@@ -117,7 +129,11 @@ fi
 
 INS_VER=$(get_installed_ver)
 if [ "$INS_VER" != "$PKG_VER" ]; then
-  set_desc "❌ Not mounted: installed $PKG_NAME is $INS_VER, module needs $PKG_VER"
+  set_desc "❌ Not mounted: installed $PKG_NAME is $INS_VER, module needs $PKG_VER. Flash the module again"
+  exit 0
+fi
+if [ "$(count_apks)" -gt 1 ]; then
+  set_desc "❌ Not mounted: $PKG_NAME was reinstalled as a split app (Play Store?). Flash the module again"
   exit 0
 fi
 
@@ -147,9 +163,11 @@ def module_id(pkg_name: str) -> str:
     # since only one patched APK can be mounted over the stock app at a time.
     return "morphe_" + re.sub(r"[^a-zA-Z0-9_]", "_", pkg_name)
 
-def build_module(patched_apk: Path, stock_apk: Path | None, out_zip: Path, *, pkg_name: str, version: str, app_name: str, brand: str) -> Path:
+def build_module(patched_apk: Path, stock_apk: Path, out_zip: Path, *, pkg_name: str, version: str, app_name: str, brand: str) -> Path:
     if not re.fullmatch(r"[a-zA-Z0-9._]+", pkg_name):
         raise ValueError(f"Invalid package name {pkg_name!r}")
+    if stock_apk.suffix != ".apk":
+        raise ValueError(f"Root modules need a full stock APK, got '{stock_apk.name}'")
 
     version_code = int(datetime.now(UTC).strftime("%Y%m%d%H"))
     author = (os.getenv("GITHUB_REPOSITORY") or "builder-for-morphe").split("/")[0]
@@ -180,7 +198,6 @@ def build_module(patched_apk: Path, stock_apk: Path | None, out_zip: Path, *, pk
         add_text("uninstall.sh", _render(_UNINSTALL, pkg_name, version), 0o755)
         # APKs are already compressed: store them as-is
         zf.write(patched_apk, "base.apk", compress_type=zipfile.ZIP_STORED)
-        if stock_apk is not None:
-            zf.write(stock_apk, "stock.apk", compress_type=zipfile.ZIP_STORED)
+        zf.write(stock_apk, "stock.apk", compress_type=zipfile.ZIP_STORED)
     tmp_zip.replace(out_zip)
     return out_zip

@@ -65,7 +65,8 @@ def prepare_reseam_signing() -> ReseamSigning | None:
     if RESEAM_KEYSTORE.is_file():
         return ReseamSigning(keystore=RESEAM_KEYSTORE, password=password)
     wpr("No Reseam keystore (RESEAM_KEYSTORE_BASE64 secret or reseam.p12): Reseam builds get a NEW signing key every run, "
-        "so they can't be installed over each other. Run 'uv run main.py reseam-keygen' to create one")
+        "so they can't be installed over each other. Create one with the 'Setup signing key' workflow, "
+        "or locally with 'uv run main.py reseam-keygen'")
     return None
 
 def generate_reseam_keystore(dest: Path = RESEAM_KEYSTORE) -> str:
