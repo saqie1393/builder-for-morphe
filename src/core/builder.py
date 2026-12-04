@@ -32,7 +32,12 @@ from src.core.prebuilts import (
     fetch_reseam_cli,
     get_highest_ver,
 )
-from src.core.reseam import ReseamPatcher, ReseamSigning, prepare_reseam_signing
+from src.core.reseam import (
+    MountUnsupportedError,
+    ReseamPatcher,
+    ReseamSigning,
+    prepare_reseam_signing,
+)
 from src.scrapers.base import BaseScraper, DownloadResult, ScraperError
 
 _failed_signatures: set[str] = set()
@@ -43,6 +48,9 @@ class BuilderError(Exception):
 
 class RootUnsupportedError(Exception):
     """The app can't be built as a root module (not an error of the build itself)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
 
 # build.md line for a variant that was skipped because the app doesn't support it
 SKIPPED_PREFIX = "- ⚪ »"
@@ -192,7 +200,10 @@ def root_unsupported_reason(dl_result: DownloadResult) -> str | None:
 def _build_root_module(entry: AppEntry, arch: str, version: str, force: bool, patcher: PatcherCLI, list_patches: str, dl_result: DownloadResult, pkg_name: str) -> Path:
     if reason := root_unsupported_reason(dl_result):
         raise RootUnsupportedError(reason)
-    patched_apk = _apply_patch(entry, arch, version, force, patcher, list_patches, dl_result, root=True)
+    try:
+        patched_apk = _apply_patch(entry, arch, version, force, patcher, list_patches, dl_result, root=True)
+    except MountUnsupportedError as exc:
+        raise RootUnsupportedError(str(exc)) from exc
     try:
         out_zip = BUILD_DIR / f"{_output_base(entry, arch, version, 'root')}.zip"
         return build_module(patched_apk, dl_result.path, out_zip, pkg_name=pkg_name, version=version, app_name=entry.app_name, brand=entry.brand)

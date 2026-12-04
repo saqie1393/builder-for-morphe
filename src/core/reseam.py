@@ -16,8 +16,10 @@ import base64
 import binascii
 import json
 import os
+import re
 import secrets
 import subprocess
+import sys
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +38,21 @@ _ABIS: dict[str, tuple[str, ...]] = {
     "x86": ("x86",),
 }
 _DEFAULT_JVM_HEAP = "2g"  # Reseam's own default is 256m, small for apps like YouTube
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+# Last line of every 'reseam patch' run, e.g. "patch run finished applied=42 dependencies=44 skipped=0 unmountable=3 failed=0"
+_RUN_STATS_RE = re.compile(r"patch run finished((?:\s+\w+=\d+)+)")
+
+
+class MountUnsupportedError(PatcherError):
+    """A mount (root) build would not contain the patches: the app can't be a root module with this bundle."""
+
+def parse_run_stats(output: str) -> dict[str, int]:
+    stats: dict[str, int] = {}
+    if matches := _RUN_STATS_RE.findall(_ANSI_RE.sub("", output)):
+        for kv in matches[-1].split():
+            k, _, v = kv.partition("=")
+            stats[k] = int(v)
+    return stats
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,19 +151,42 @@ class ReseamPatcher(PatcherCLI):
         self.signing = signing
         self._listing: list[dict[str, Any]] | None = None
 
-    def _run(self, *args: str | Path, timeout: int = 120, capture: bool = True) -> str:
+    def _env(self) -> dict[str, str]:
         env = os.environ.copy()
         env.setdefault("RESEAM_JVM_HEAP", _DEFAULT_JVM_HEAP)
         if self.signing:
             env["RESEAM_KEYSTORE_PASSWORD"] = self.signing.password
+        return env
+
+    def _run(self, *args: str | Path, timeout: int = 120) -> str:
         try:
-            result = subprocess.run([str(self.reseam_bin), *(str(a) for a in args)], capture_output=capture, text=True, env=env, timeout=timeout, check=False)
+            result = subprocess.run([str(self.reseam_bin), *(str(a) for a in args)], capture_output=True, text=True, env=self._env(), timeout=timeout, check=False)
         except subprocess.TimeoutExpired:
             raise PatcherError(f"Reseam CLI timed out after {timeout}s") from None
         combined = (result.stdout or "") + (result.stderr or "")
         if result.returncode != 0:
             raise PatcherError(combined.strip() or f"Reseam CLI exited with code {result.returncode}")
         return result.stdout or ""
+
+    def _run_streaming(self, *args: str | Path, timeout: int) -> str:
+        """Runs the CLI showing its log live, and returns that log."""
+        lines: list[str] = []
+        with subprocess.Popen([str(self.reseam_bin), *(str(a) for a in args)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, errors="replace", env=self._env()) as proc:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                sys.stdout.write(line)
+                lines.append(line)
+            try:
+                code = proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                raise PatcherError(f"Reseam CLI timed out after {timeout}s") from None
+        output = "".join(lines)
+        if code != 0:
+            tail = "".join(lines[-30:]).strip()
+            raise PatcherError(tail or f"Reseam CLI exited with code {code}")
+        return output
 
     def _all_patches(self) -> list[dict[str, Any]]:
         if self._listing is None:
@@ -234,9 +274,20 @@ class ReseamPatcher(PatcherCLI):
             cmd += ["--keystore", self.signing.keystore]
         pr(" ".join(str(c) for c in [self.reseam_bin, *cmd]))
         try:
-            self._run(*cmd, timeout=1800, capture=False)
+            output = self._run_streaming(*cmd, timeout=1800)
         except PatcherError as exc:
             output_apk.unlink(missing_ok=True)
             raise PatcherError(f"Patching '{stock_apk.name}' with Reseam failed: {exc}") from exc
         if not output_apk.exists():
             raise PatcherError(f"Reseam did not write '{output_apk.name}'")
+
+        stats = parse_run_stats(output)
+        if stats:
+            pr("Reseam: " + ", ".join(f"{k}={v}" for k, v in stats.items()))
+        if "--mount" in patch_args and stats.get("applied", 1) == 0:
+            # e.g. anddea v5 YouTube: its settings patch edits the manifest, so a mount build
+            # leaves it out, and every other patch depends on it. The output is the stock app.
+            output_apk.unlink(missing_ok=True)
+            raise MountUnsupportedError(
+                f"Reseam left every patch out of the mount build ({stats.get('unmountable', 0)} patch(es) edit AndroidManifest.xml "
+                f"and {stats.get('skipped', 0)} depend on them), so this patch bundle can't make a working root module")
