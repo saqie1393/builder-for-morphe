@@ -162,7 +162,17 @@ A list of keyword strings to search for in the release notes. If not specified, 
 build-mode = "both"   # APK + root module
 ```
 
-6. 🔑 **Keystore**:
+6. 📨 **Telegram upload (big files)**:
+
+Add `TG_TOKEN` (bot token from @BotFather) and `TG_CHAT` (chat/channel id such as `-1001234567890`, or `@channelname`; the bot must be an admin of the channel) as repository secrets.
+
+The normal Bot API only accepts files up to **50 MB**, which is too small for YouTube and most modules. To send files up to **2 GB**, also add:
+
+- `TG_API_ID` and `TG_API_HASH`: log in at https://my.telegram.org with your Telegram account → **API development tools** → create an app (any name) → copy `api_id` and `api_hash`.
+
+The bot then uploads over Telegram's MTProto protocol (via Telethon) using the same bot token. Without these two secrets, files over 50 MB are skipped with a warning.
+
+7. 🔑 **Keystore**:
 
 To sign APKs with a custom keystore, create a `.env` file in the project root:
 

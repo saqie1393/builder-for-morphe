@@ -12,20 +12,24 @@ app-name = "YouTube"
 brand = "ReVanced-Extended"
 arch = "all"
 version = "auto"
-uptodown-dlurl = "https://youtube.en.uptodown.com/android"
+# uptodown-dlurl is not supported by this builder (only apkmirror-dlurl / github-dlurl)
 apkmirror-dlurl = "https://www.apkmirror.com/apk/google-inc/youtube/"
+# Patch names/options match anddea patches 4.4.0-dev.9:
+#  - 'MaterialYou' and 'Custom header for YouTube' no longer exist (header is now part of 'Custom branding for YouTube' customIcon folders)
+#  - 'Custom branding icon for YouTube' was renamed to 'Custom branding for YouTube' (no splash options anymore)
+#  - Theme option is now darkThemeColor; insertPosition only exists for YouTube Music
 patcher-args = """
-    -e 'MaterialYou' \
     -e 'Return YouTube Username' \
-    -e 'Custom branding icon for YouTube' -OappIcon='mmt_turquoise' -OchangeSplashIcon='true' -OrestoreOldSplashAnimation='true' \
-    -e 'Custom header for YouTube' -OcustomHeader='custom_branding_icon' \
-    -e 'Theme' -OdarkThemeBackgroundColor=@android:color/black \
-    -e 'Settings for YouTube' -OrvxSettingsLabel='Revanced Extended' -OinsertPosition=@string/about_key
+    -e 'Custom branding for YouTube' -OappIcon='mmt_turquoise' \
+    -e 'Theme' -OdarkThemeColor='#FF000000' \
+    -e 'Settings for YouTube' -OrvxSettingsLabel='ReVanced Extended'
     """
 
 
 [YouTube-anddea.patches]               
-"github:anddea/revanced-patches" = { version = "dev", include = ["Custom header for YouTube"], exclude = ["Custom branding name for YouTube", "Visual preferences icons for YouTube"] }
+# anddea v5.0.0+ moved to the Reseam patcher (.reseam files) and does NOT work with the Morphe CLI.
+# v4.4.0-dev.9 is the last release with a Morphe .mpp file, so it is pinned here.
+"github:anddea/revanced-patches" = { version = "v4.4.0-dev.9", exclude = ["Visual preferences icons for YouTube"] }
 
 
 [YouTube]
@@ -92,7 +96,9 @@ apkmirror-dlurl = "https://www.apkmirror.com/apk/x-corp/twitter"
 
 [X-Twitter.patches]
 "github:crimera/piko" = { version = "dev" }
-"gitlab:inotia00/x-shim" = { version = "dev" }
+# x-shim v1.7.0 disables all its patches for X 12.5.0-release.0 and newer, so it does nothing for 12.11.0.
+# Re-enable when a new x-shim release supports your X version.
+# "gitlab:inotia00/x-shim" = { version = "dev" }
 
 [Instagram]
 enabled = true

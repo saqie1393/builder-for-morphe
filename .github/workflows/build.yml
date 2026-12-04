@@ -159,6 +159,9 @@ jobs:
     env:
       TG_TOKEN: ${{ secrets.TG_TOKEN }}
       TG_CHAT: ${{ secrets.TG_CHAT }}
+      # Optional, from https://my.telegram.org: lets the bot upload files up to 2 GB instead of 50 MB
+      TG_API_ID: ${{ secrets.TG_API_ID }}
+      TG_API_HASH: ${{ secrets.TG_API_HASH }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -221,17 +224,7 @@ jobs:
         run: |
           mkdir -p ./telegram_files
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "*.apk" --pattern "*.zip" --dir ./telegram_files || true
-          shopt -s nullglob
-          for f in ./telegram_files/*.apk ./telegram_files/*.zip; do
-            # Telegram Bot API rejects uploads larger than 50 MB
-            if [ "$(stat -c %s "$f")" -gt 52428800 ]; then
-              echo "::warning::Skipping $(basename "$f"): larger than Telegram's 50 MB bot upload limit"
-              continue
-            fi
-            echo "Sending $f..."
-            code=$(curl -s -o /dev/null -w '%{http_code}' -F "chat_id=$TG_CHAT" -F "document=@$f" "https://api.telegram.org/bot$TG_TOKEN/sendDocument")
-            [ "$code" = "200" ] || echo "::warning::Failed to send $(basename "$f") (HTTP $code)"
-          done
+          uv run --with "telethon>=1.40,<2" python -m src.scripts.tg_upload ./telegram_files
 
       - name: Delete empty draft if no APKs
         if: steps.check.outputs.has_apks != 'true'
