@@ -1,6 +1,7 @@
 # Configuration guide: https://github.com/nvbangg/builder-for-morphe/blob/main/CONTRIBUTING.md
 
 strict-sigcheck = false
+# build-mode = "apk"   # "apk" (non-root), "module" (root: Magisk/KernelSU/APatch) or "both". Can also be set per app.
 
 # ==========================================
 # YOUTUBE - anddea patches (ReVanced Extended)

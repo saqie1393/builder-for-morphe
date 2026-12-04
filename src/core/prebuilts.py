@@ -23,6 +23,7 @@ from src.core.network import NetworkManager
 
 APKSIGNER: Path = Path("bin/apksigner.jar")
 _KNOWN_PREFIXES = ("gitlab:", "github:")
+_fetched_this_run: set[Path] = set()
 
 
 class PrebuiltsError(Exception):
@@ -113,6 +114,7 @@ def _fetch_single_asset(src: str, tag: str, ver: str, ext: str, cl_dir: Path, ne
         ver = release.get("tag_name", "")
 
     if file := _find_cached(cl_dir, ver, ext):
+        _fetched_this_run.add(file.resolve())
         tag_name = _tag_from_filename(file)
         return file, _build_changelog(tag, org, file.name, tag_name, gitlab, clean_src)
 
@@ -124,7 +126,8 @@ def _fetch_single_asset(src: str, tag: str, ver: str, ext: str, cl_dir: Path, ne
     asset = _get_target_asset(raw_assets, ext, src, ver)
     file = cl_dir / asset["name"]
     for old_file in cl_dir.glob(f"*.{ext}"):
-        if old_file.is_file() and not old_file.name.startswith("tmp."):
+        # Never delete a file fetched earlier in this run (e.g. 'latest' and 'dev' patches of the same org)
+        if old_file.is_file() and not old_file.name.startswith("tmp.") and old_file.resolve() not in _fetched_this_run:
             old_file.unlink(missing_ok=True)
 
     asset_url = (asset.get("direct_asset_url") or asset["url"]) if gitlab else asset["url"]
@@ -134,6 +137,7 @@ def _fetch_single_asset(src: str, tag: str, ver: str, ext: str, cl_dir: Path, ne
     else:
         net.download(asset_url, file, headers=net.gh_headers | {"Accept": "application/octet-stream"})
 
+    _fetched_this_run.add(file.resolve())
     tag_name = release.get("tag_name", "")
     return file, _build_changelog(tag, org, asset["name"], tag_name, gitlab, clean_src)
 

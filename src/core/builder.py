@@ -21,6 +21,7 @@ from pathlib import Path
 
 from src.core.config import BUILD_DIR, TEMP_DIR, AppEntry, Config
 from src.core.logger import IS_GITHUB, epr, is_interrupted, pr, wpr
+from src.core.module import build_module
 from src.core.network import NetworkError, NetworkManager
 from src.core.patcher import PatcherCLI, PatcherError, SignatureError
 from src.core.prebuilts import APKSIGNER, fetch_cli, fetch_mpp, get_highest_ver
@@ -136,25 +137,46 @@ def _verify_sig(dl_result: DownloadResult, pkg_name: str, patcher: PatcherCLI, t
         if not patcher.check_signature(apk_path, pkg_name):
             raise SignatureError("Bundle APK signature mismatch")
 
-def _apply_patch(entry: AppEntry, arch: str, version: str, force: bool, patcher: PatcherCLI, list_patches: str, dl_result: DownloadResult) -> Path:
+def _output_base(entry: AppEntry, arch: str, version: str) -> str:
     arch_f = arch.replace(" ", "")
     version_f = version.replace(" ", "").lstrip("v")
-    auto_patches = patcher.resolve_auto_patches(list_patches)
-    final_args = patcher.build_patch_args(patches=entry.patches, extra_args=entry.patcher_args, arch=arch, auto_patches=auto_patches, exclusive=entry.exclusive_patches, force=force)
     base_name = f"{entry.app_name.lower().replace(" ", "-")}-{entry.brand.lower().replace(" ", "-")}"
-    apk_name = f"{base_name}-v{version_f}-{arch_f}.apk"
+    return f"{base_name}-v{version_f}-{arch_f}"
+
+def _apply_patch(entry: AppEntry, arch: str, version: str, force: bool, patcher: PatcherCLI, list_patches: str, dl_result: DownloadResult, root: bool = False) -> Path:
+    auto_patches = patcher.resolve_auto_patches(list_patches)
+    final_args = patcher.build_patch_args(patches=entry.patches, extra_args=entry.patcher_args, arch=arch, auto_patches=auto_patches, exclusive=entry.exclusive_patches, force=force, root=root)
+    apk_name = f"{_output_base(entry, arch, version)}{'-root' if root else ''}.apk"
     patched_apk = TEMP_DIR / apk_name
 
-    pr(f"Building '{entry.table}'")
+    pr(f"Building '{entry.table}'{' (root module)' if root else ''}")
     patcher.patch(dl_result.path, patched_apk, final_args)
+    if root:
+        return patched_apk
     apk_output = BUILD_DIR / apk_name
     shutil.move(patched_apk, apk_output)
     return apk_output
 
-def _build_single(entry: AppEntry, arch: str, label: str, net: NetworkManager, patcher: PatcherCLI, strict_sigcheck: bool) -> str | None:
+def _build_root_module(entry: AppEntry, arch: str, version: str, force: bool, patcher: PatcherCLI, list_patches: str, dl_result: DownloadResult, pkg_name: str) -> Path:
+    patched_apk = _apply_patch(entry, arch, version, force, patcher, list_patches, dl_result, root=True)
+    stock_apk: Path | None = dl_result.path
+    if dl_result.is_bundle:
+        wpr(f"Stock '{entry.table}' is a bundle (.apkm): the module can't install it, so '{pkg_name}' {version} must already be installed on the device")
+        stock_apk = None
+    try:
+        out_zip = BUILD_DIR / f"{_output_base(entry, arch, version)}-module.zip"
+        return build_module(patched_apk, stock_apk, out_zip, pkg_name=pkg_name, version=version, app_name=entry.app_name, brand=entry.brand)
+    finally:
+        patched_apk.unlink(missing_ok=True)
+
+def _release_link(name: str, version: str) -> str:
+    asset = re.sub(r"\.+", ".", re.sub(r"[^a-zA-Z0-9@+\-_.]", ".", name))
+    return f"[`{version}`](https://github.com/{os.getenv('GITHUB_REPOSITORY')}/releases/download/{{TAG}}/{asset})" if IS_GITHUB else f"`{version}`"
+
+def _build_single(entry: AppEntry, arch: str, label: str, net: NetworkManager, patcher: PatcherCLI, strict_sigcheck: bool) -> list[str]:
     if entry.table in _failed_signatures:
         epr(f"Skipped '{label}' due to previous signature mismatch")
-        return None
+        return []
 
     try:
         scrapers = {src: _make_scraper(src, net) for src in entry.dl_urls}
@@ -163,21 +185,37 @@ def _build_single(entry: AppEntry, arch: str, label: str, net: NetworkManager, p
         version, vcode, force = _resolve_version(entry, patcher, list_patches, pkg_name, dl_from, scrapers, arch)
         dl_result = _download_apk(entry, version, arch, pkg_name, scrapers, dl_from, failed_sources, version_code=vcode)
         _verify_sig(dl_result, pkg_name, patcher, label, entry.skip_sigcheck, strict_sigcheck)
-        apk_output = _apply_patch(entry, arch, version, force, patcher, list_patches, dl_result)
-        pr(f"Built {label}: '{apk_output}'")
-        github_asset_name = re.sub(r"\.+", ".", re.sub(r"[^a-zA-Z0-9@+\-_.]", ".", apk_output.name))
-        ver_str = f"[`{version}`](https://github.com/{os.getenv('GITHUB_REPOSITORY')}/releases/download/{{TAG}}/{github_asset_name})" if IS_GITHUB else f"`{version}`"
-        return f"- 🟢 » {label}: {ver_str}"
     except (BuilderError, PatcherError, ScraperError, NetworkError, SignatureError) as exc:
         if isinstance(exc, SignatureError):
             _failed_signatures.add(entry.table)
 
         if not is_interrupted():
             epr(f"Building '{label}' failed! {exc}")
-        return None
+        return []
 
-def _submit_entries(entries: list[AppEntry], pool: ThreadPoolExecutor, net: NetworkManager, ks_path: Path | None, strict_sigcheck: bool) -> list[Future[str | None]]:
-    futures: list[Future[str | None]] = []
+    # APK and module builds are independent: one failing must not drop the other
+    lines: list[str] = []
+    if entry.build_mode in ("apk", "both"):
+        try:
+            apk_output = _apply_patch(entry, arch, version, force, patcher, list_patches, dl_result)
+            pr(f"Built {label}: '{apk_output}'")
+            lines.append(f"- 🟢 » {label}: {_release_link(apk_output.name, version)}")
+        except (PatcherError, OSError) as exc:
+            if not is_interrupted():
+                epr(f"Building '{label}' failed! {exc}")
+
+    if entry.build_mode in ("module", "both"):
+        try:
+            zip_output = _build_root_module(entry, arch, version, force, patcher, list_patches, dl_result, pkg_name)
+            pr(f"Built {label} root module: '{zip_output}'")
+            lines.append(f"- 🟢 » {label} (root module): {_release_link(zip_output.name, version)}")
+        except (PatcherError, OSError, ValueError) as exc:
+            if not is_interrupted():
+                epr(f"Building '{label}' root module failed! {exc}")
+    return lines
+
+def _submit_entries(entries: list[AppEntry], pool: ThreadPoolExecutor, net: NetworkManager, ks_path: Path | None, strict_sigcheck: bool) -> list[Future[list[str]]]:
+    futures: list[Future[list[str]]] = []
     cli_cache: dict[tuple[str, str], Path] = {}
     for e in entries:
         if not e.dl_urls:
@@ -232,6 +270,8 @@ def run_build(entries: list[AppEntry], config: Config, net: NetworkManager) -> b
         with tempfile.NamedTemporaryFile(dir=TEMP_DIR, suffix=".keystore", delete=False) as tf:
             tf.write(base64.b64decode(ks_b64))
             ks_path = Path(tf.name)
+        if not (os.getenv("KEYSTORE_PASS") and os.getenv("KEYSTORE_ALIAS")):
+            wpr("KEYSTORE_BASE64 is set but KEYSTORE_PASS/KEYSTORE_ALIAS are missing, the custom keystore will NOT be used")
 
     try:
         with ThreadPoolExecutor(max_workers=config.parallel_jobs) as pool:
@@ -245,8 +285,7 @@ def run_build(entries: list[AppEntry], config: Config, net: NetworkManager) -> b
 
     log_lines: list[str] = []
     for fut in as_completed(futures):
-        if r := fut.result():
-            log_lines.append(r)
+        log_lines.extend(fut.result())
 
     if not log_lines:
         epr("All builds failed")

@@ -19,11 +19,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict, cast
 
+from src.core.logger import wpr
+
 TEMP_DIR: Path = Path("temp")
 BUILD_DIR: Path = Path("build")
 CONFIG_PATH: Path = Path("config.toml")
 SOURCES: tuple[str, ...] = ("apkmirror", "github")
 VALID_ARCHES: frozenset[str] = frozenset({"both", "all", "arm64-v8a", "armeabi-v7a", "x86_64", "x86"})
+VALID_BUILD_MODES: frozenset[str] = frozenset({"apk", "module", "both"})
+_KNOWN_APP_KEYS: frozenset[str] = frozenset({
+    "app-name", "brand", "arch", "dpi", "version", "patcher-args", "patches", "exclusive-patches",
+    "cli-source", "cli-version", "skip-sigcheck", "enabled", "changelog-keywords", "build-mode",
+    *(f"{src}-dlurl" for src in SOURCES),
+})
 
 
 @dataclass(slots=True, frozen=True)
@@ -33,6 +41,7 @@ class Config:
     cli_source: str
     brand: str
     strict_sigcheck: bool
+    build_mode: str
 
 class PatchSpec(TypedDict):
     version: str
@@ -56,6 +65,7 @@ class AppEntry:
     skip_sigcheck: bool
     enabled: bool
     changelog_keywords: list[str]
+    build_mode: str = "apk"
 
 def load_toml(path: Path) -> dict[str, object]:
     with path.open("rb") as fp:
@@ -68,6 +78,12 @@ def _parse_bool(d: dict[str, object], key: str, default: bool) -> bool:
 
     raise ValueError(f"'{key}' must be a boolean (true/false without quotes), got {type(value).__name__}")
 
+def _parse_build_mode(value: object, where: str) -> str:
+    mode = str(value).lower()
+    if mode not in VALID_BUILD_MODES:
+        raise ValueError(f"Wrong build-mode '{value}' for '{where}'. Valid: {', '.join(sorted(VALID_BUILD_MODES))}")
+    return mode
+
 def parse_config(data: dict[str, object]) -> Config:
     return Config(
         parallel_jobs=int(str(data.get("parallel-jobs", os.process_cpu_count() or 1))),
@@ -75,6 +91,7 @@ def parse_config(data: dict[str, object]) -> Config:
         cli_version=str(data.get("cli-version", "latest")),
         cli_source=str(data.get("cli-source", "github:MorpheApp/morphe-desktop")),
         strict_sigcheck=_parse_bool(data, "strict-sigcheck", True),
+        build_mode=_parse_build_mode(data.get("build-mode", "apk"), "global"),
     )
 
 def parse_app_entries(data: dict[str, object], main: Config) -> list[AppEntry]:
@@ -83,6 +100,9 @@ def parse_app_entries(data: dict[str, object], main: Config) -> list[AppEntry]:
         if not isinstance(t, dict):
             continue
         t = cast(dict[str, object], t)
+
+        if unknown := sorted(k for k in t if k not in _KNOWN_APP_KEYS):
+            wpr(f"Unknown option(s) {', '.join(repr(k) for k in unknown)} in '{table_name}' will be ignored")
 
         if (arch := str(t.get("arch", "all"))) not in VALID_ARCHES:
             raise ValueError(f"Wrong arch '{arch}' for '{table_name}'")
@@ -132,5 +152,6 @@ def parse_app_entries(data: dict[str, object], main: Config) -> list[AppEntry]:
             skip_sigcheck=_parse_bool(t, "skip-sigcheck", False),
             enabled=_parse_bool(t, "enabled", True),
             changelog_keywords=keywords,
+            build_mode=_parse_build_mode(t.get("build-mode", main.build_mode), table_name),
         ))
     return entries

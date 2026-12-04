@@ -107,6 +107,7 @@ apkmirror-dlurl = "https://www.apkmirror.com/apk/inc/app"
 | `patcher-args` | Extra arguments passed directly to Morphe CLI | `-` | Per-app |
 | `skip-sigcheck` | Completely bypasses signature checks for this app (see note below) | `false` | **Per-app only** |
 | `enabled` | Set to `false` to skip this entry | `true` | Per-app |
+| `build-mode` | `apk` (non-root APK), `module` (root module zip for Magisk / KernelSU / APatch) or `both` | `apk` | Global / Per-app |
 
 **`[AppName.patches]` table** - defines which patch bundles to use and which patches to apply from each:
 
@@ -150,7 +151,18 @@ A list of keyword strings to search for in the release notes. If not specified, 
 
 - Add your app entries to `config.toml` with a `[AppName.patches]` table pointing to your patch repo, and set `brand` accordingly (see the configuration table above for all available options).
 
-5. 🔑 **Keystore**:
+5. 🌱 **Root module builds** (`build-mode = "module"` or `"both"`):
+
+- Builds a flashable `*-module.zip` for **Magisk, KernelSU and APatch** that bind-mounts the patched APK over the original app, so the original package name is kept and **MicroG/GmsCore is not needed**. The GmsCore/MicroG patch is disabled automatically for these builds.
+- The module includes the stock APK and installs it when the installed version doesn't match. If the stock app was downloaded as a bundle (`.apkm`), install that exact version yourself before flashing.
+- Turn off Play Store auto-updates for the app, otherwise an update unmounts the patch (the module description shows the mount status).
+
+```toml
+[YouTube]
+build-mode = "both"   # APK + root module
+```
+
+6. 🔑 **Keystore**:
 
 To sign APKs with a custom keystore, create a `.env` file in the project root:
 
