@@ -1,41 +1,57 @@
-name: Upload APKs to Telegram
+name: Upload release to Telegram
 
+# Re-sends the APKs / root modules of a release to Telegram.
+# Note: releases published by the build workflow (GITHUB_TOKEN) do NOT trigger this workflow;
+# build.yml already uploads to Telegram itself. Use this to re-send a release manually.
 on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to send (empty = newest release, pre-releases included)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
 
 jobs:
   upload:
     runs-on: ubuntu-latest
+    env:
+      TG_TOKEN: ${{ secrets.TG_TOKEN }}
+      TG_CHAT: ${{ secrets.TG_CHAT }}
+      TG_API_ID: ${{ secrets.TG_API_ID }}
+      TG_API_HASH: ${{ secrets.TG_API_HASH }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: Download built APKs from release
-        uses: robinraju/release-downloader@v1
+      - name: Install uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884  # v10.3.0
         with:
-          repository: ${{ github.repository }}
-          latest: true
-          fileName: "*.apk"
-          out-file-path: "./apks"
-        continue-on-error: true
+          python-version: "3.13"
+          enable-cache: true
+          quiet: true
 
-      - name: Send APKs to Telegram
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Download release files
         env:
-          TG_TOKEN: ${{ secrets.TG_TOKEN }}
-          TG_CHAT: ${{ secrets.TG_CHAT }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_INPUT: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
-          # Check if APKs exist
-          if [ -d "./apks" ] && [ "$(ls -A ./apks/*.apk 2>/dev/null)" ]; then
-            for apk in ./apks/*.apk; do
-              echo "Sending $apk..."
-              curl -s -F "chat_id=$TG_CHAT" \
-                   -F "document=@$apk" \
-                   "https://api.telegram.org/bot$TG_TOKEN/sendDocument" \
-                   || echo "Failed to send $apk"
-            done
-            echo "All APKs sent!"
-          else
-            echo "No APKs found to send."
+          TAG="$TAG_INPUT"
+          if [ -z "$TAG" ]; then
+            TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 1 --json tagName -q '.[0].tagName')
           fi
+          [ -n "$TAG" ] || { echo "::error::No release found"; exit 1; }
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          mkdir -p ./telegram_files
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "*.apk" --pattern "*.apks" --pattern "*.zip" --dir ./telegram_files
+
+      - name: Send to Telegram
+        if: env.TG_TOKEN != '' && env.TG_CHAT != ''
+        run: uv run --with "telethon>=1.40,<2" python -m src.scripts.tg_upload ./telegram_files

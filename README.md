@@ -63,6 +63,18 @@ For full configuration reference, setup and contributing guide, see [CONTRIBUTIN
 
 For all Morphe resources, patch bundles and community projects, visit [nvbangg/awesome-morphe](https://github.com/nvbangg/awesome-morphe).
 
+### 🧩 Patchers & third-party tools
+
+The builder picks the patcher from the files a patch release ships (`patcher = "auto"`): Morphe for `.mpp` bundles, Reseam for `.reseam` bundles. See [CONTRIBUTING.md](CONTRIBUTING.md#-configuration) for details. These tools are downloaded unmodified from their official releases at build time and run as separate programs.
+
+| Tool | Used for | Official links | License |
+|:----:|:--------:|:--------------:|:-------:|
+| **Morphe** | Morphe CLI (`morphe-desktop-*-all.jar`) for `.mpp` patch bundles | [morphe.software](https://morphe.software) · [MorpheApp/morphe-desktop](https://github.com/MorpheApp/morphe-desktop) · [Documentation](https://github.com/MorpheApp/morphe-documentation) | GPL-3.0 |
+| **Reseam** | Reseam CLI (`reseam-linux-x64`) for `.reseam` patch bundles (e.g. anddea v5+) | [reseam.app](https://reseam.app) · [reseam/reseam](https://github.com/reseam/reseam) · [CLI docs](https://reseam.app/docs) ([source](https://github.com/reseam/reseam/tree/main/crates/cli/docs)) | AGPL-3.0-or-later (+ [NOTICE](https://github.com/reseam/reseam/blob/main/NOTICE)) |
+| **anddea patches** | ReVanced Extended patches (Morphe up to v4.x, Reseam from v5.0.0) | [anddea/revanced-patches](https://github.com/anddea/revanced-patches) | GPL-3.0 |
+| **Telethon** | Uploading files over 50 MB to Telegram (MTProto) | [telethon.dev](https://telethon.dev) · [Docs](https://docs.telethon.dev) · [Source (Codeberg)](https://codeberg.org/Lonami/Telethon) | MIT |
+| **Telegram API** | `TG_API_ID` / `TG_API_HASH` for Telethon | [my.telegram.org](https://my.telegram.org) · [Creating your Telegram application](https://core.telegram.org/api/obtaining_api_id) · [Bot API](https://core.telegram.org/bots/api) | - |
+
 ---
 
 ## ℹ️ About
@@ -88,7 +100,7 @@ This project is open-source and distributed under the **[GNU GPLv3](LICENSE)** l
 <details>
 <summary><h3>⚠️ Disclaimer</h3></summary>
 
-- [This project](https://github.com/nvbangg/builder-for-morphe) is not affiliated with [Morphe](https://morphe.software/) or any authors mentioned here.
+- [This project](https://github.com/nvbangg/builder-for-morphe) is not affiliated with [Morphe](https://morphe.software/), [Reseam](https://reseam.app), [Telegram](https://telegram.org) or any authors mentioned here.
 - This project is intended for educational and research purposes only, and is not responsible for any issues arising from its use.
 - This repository does not provide pre-patched APKs; it is only a tool to conveniently use publicly available patch bundles via GitHub Actions to ensure security and transparency.
 </details>

@@ -112,6 +112,7 @@ def get_matrix(source: str) -> None:
 def check_builds_needed(force_all: bool = False) -> None:
     seen: dict[str, str] = {}
     dev_brands: set[str] = set()
+    floating_brands: set[str] = set()
     entries = _load_entries()
     for entry in entries:
         if not entry.enabled:
@@ -121,6 +122,8 @@ def check_builds_needed(force_all: bool = False) -> None:
             seen[brand] = next(iter(entry.patches), "")
         if any(spec["version"] == "dev" for spec in entry.patches.values()):
             dev_brands.add(brand)
+        if any(spec["version"] in ("dev", "latest") for spec in entry.patches.values()):
+            floating_brands.add(brand)
 
     if not seen:
         print(json.dumps([]))
@@ -145,6 +148,11 @@ def check_builds_needed(force_all: bool = False) -> None:
         brands_to_build: list[str] = []
         for brand, patches_source in seen.items():
             our_date = our_releases_by_brand.get(brand, "")
+            if brand not in floating_brands:
+                # All patch sources pinned to a fixed tag: upstream releases can't change the build
+                if not our_date:
+                    brands_to_build.append(brand)
+                continue
             try:
                 changelog_text, upstream_date = _fetch_latest_release(patches_source, net, version="dev" if brand in dev_brands else "latest")
             except ResourceNotFoundError:

@@ -93,6 +93,19 @@ def _clear() -> int:
     pr("Cleaned successfully" if cleaned else "Already clean")
     return 0
 
+def _reseam_keygen() -> int:
+    from src.core.reseam import RESEAM_KEYSTORE, generate_reseam_keystore
+    try:
+        password = generate_reseam_keystore()
+    except (FileExistsError, Exception) as exc:
+        abort(str(exc))
+    pr(f"Created '{RESEAM_KEYSTORE}' (ECDSA P-256) for Reseam builds. It is in .gitignore: keep it private and backed up")
+    pr("For GitHub Actions add these repository secrets (Settings > Secrets and variables > Actions):")
+    pr(f"  RESEAM_KEYSTORE_BASE64 = output of: base64 -w 0 {RESEAM_KEYSTORE}")
+    pr("  RESEAM_KEYSTORE_PASS   = the password below")
+    print(password)
+    return 0
+
 def _sigint_handler(sig: int, frame: object) -> None:
     global _shutting_down
     if _shutting_down:
@@ -103,7 +116,7 @@ def _sigint_handler(sig: int, frame: object) -> None:
     epr("Interrupted by user")
     for tmp in TEMP_DIR.rglob("tmp*"):
         shutil.rmtree(tmp, ignore_errors=True)
-    for ks in TEMP_DIR.glob("*.keystore"):
+    for ks in (*TEMP_DIR.glob("*.keystore"), *TEMP_DIR.glob("reseam-signing-*.p12")):
         ks.unlink(missing_ok=True)
     os._exit(130)
 
@@ -115,13 +128,15 @@ def main() -> None:
             sys.exit(_build())
         case ["clear"]:
             sys.exit(_clear())
+        case ["reseam-keygen"]:
+            sys.exit(_reseam_keygen())
         case [target, *rest] if not rest or rest[0] in VALID_ARCHES:
             sys.exit(_build(target_app=target, arch_override=rest[0] if rest else None))
         case [_, arch]:
             abort(f"Unknown arch '{arch}'. Valid: {', '.join(sorted(VALID_ARCHES))}")
         case _:
             epr(f"Unknown command: {' '.join(sys.argv[1:])}")
-            abort("Usage: main.py [target] [arch] | clear")
+            abort("Usage: main.py [target] [arch] | clear | reseam-keygen")
 
 if __name__ == "__main__":
     main()

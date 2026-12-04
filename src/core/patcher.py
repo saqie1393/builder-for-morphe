@@ -68,10 +68,34 @@ def _extract_version_code(output: str, version: str, arch: str) -> str | None:
         return m.group(1)
     return None
 
+def _strip_patch_option(args: list[str], patch_name: str) -> list[str]:
+    """Drop '-e <patch_name>' pairs from user patcher-args (used for root builds)."""
+    if not patch_name:
+        return args
+    out: list[str] = []
+    skip = False
+    for i, a in enumerate(args):
+        if skip:
+            skip = False
+            continue
+        if a in ("-e", "--enable") and i + 1 < len(args) and args[i + 1] == patch_name:
+            wpr(f"Ignoring '-e {patch_name}' in patcher-args for root (module) build")
+            skip = True
+            continue
+        out.append(a)
+    return out
+
 def _redact_args(args: list[str | Path]) -> list[str]:
     return [_SECRET_PATTERNS.sub(r"\1***", str(a)) for a in args]
 
 class PatcherCLI:
+    """Morphe CLI patcher (.mpp bundles)."""
+
+    engine = "morphe"
+
+    def output_ext(self, is_bundle: bool) -> str:
+        return ".apk"  # Morphe merges split bundles (APKM) into one APK
+
     def __init__(self, cli_jar: Path, mpp_map: dict[tuple[str, str], Path], apksigner: Path, ks_path: Path | None = None, sig_file: Path = Path("sig.txt")) -> None:
         self.cli_jar = cli_jar
         self.mpp_map = mpp_map
@@ -134,13 +158,17 @@ class PatcherCLI:
                 psu_patch = patch_name
         return microg_patch, psu_patch
 
-    def build_patch_args(self, patches: dict[str, PatchSpec], extra_args: list[str], arch: str, auto_patches: tuple[str, str], exclusive: bool = False, force: bool = False) -> list[str]:
-        active_auto = {p for p in auto_patches if p}
+    def build_patch_args(self, patches: dict[str, PatchSpec], extra_args: list[str], arch: str, auto_patches: tuple[str, str], exclusive: bool = False, force: bool = False, root: bool = False) -> list[str]:
+        microg_patch, psu_patch = auto_patches
+        # Root (module) builds are mounted over the stock app, so the package name must stay
+        # unchanged: the GmsCore/MicroG patch (which renames the package) must be disabled.
+        active_auto = {p for p in ((psu_patch,) if root else auto_patches) if p}
+        blocked = {p for p in auto_patches if p}
         p_args: list[str] = ["-f"] if force else []
         for src, spec in patches.items():
             p_args.extend(("--patches", str(self.mpp_map[(src, spec["version"])])))
             for p in spec["include"]:
-                if p in active_auto:
+                if p in blocked:
                     wpr(f"You can't include '{p}' patch as that's done by builder automatically")
                 else:
                     p_args.extend(("-e", p))
@@ -149,9 +177,13 @@ class PatcherCLI:
         if exclusive:
             p_args.append("--exclusive")
 
+        if root:
+            extra_args = _strip_patch_option(extra_args, microg_patch)
         p_args.extend(extra_args)
         for auto_p in active_auto:
             p_args.extend(("-e", auto_p))
+        if root and microg_patch:
+            p_args.extend(("-d", microg_patch))
         p_args.extend(("--striplibs", "arm64-v8a,armeabi-v7a" if arch == "all" else arch))
         return p_args
 

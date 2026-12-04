@@ -107,6 +107,10 @@ apkmirror-dlurl = "https://www.apkmirror.com/apk/inc/app"
 | `patcher-args` | Extra arguments passed directly to Morphe CLI | `-` | Per-app |
 | `skip-sigcheck` | Completely bypasses signature checks for this app (see note below) | `false` | **Per-app only** |
 | `enabled` | Set to `false` to skip this entry | `true` | Per-app |
+| `build-mode` | `apk` (non-root APK), `module` (root module zip for Magisk / KernelSU / APatch) or `both` | `apk` | Global / Per-app |
+| `patcher` | `auto` (Morphe for `.mpp` releases, Reseam for `.reseam` releases), `morphe` or `reseam` (fail if the patches don't match) | `auto` | Global / Per-app |
+| `reseam-cli-source` | GitHub or GitLab repo for the Reseam CLI | `github:reseam/reseam` | Global / Per-app |
+| `reseam-cli-version` | Reseam CLI version (`latest` or a tag like `v1.4.0`) | `latest` | Global / Per-app |
 
 **`[AppName.patches]` table** - defines which patch bundles to use and which patches to apply from each:
 
@@ -116,6 +120,7 @@ apkmirror-dlurl = "https://www.apkmirror.com/apk/inc/app"
 | `version` | Version to fetch (`latest`, `dev`, or a specific tag) | `latest` |
 | `include` | List of patch names to apply from this source. Empty list applies all patches | `[]` |
 | `exclude` | List of patch names to explicitly disable from this source | `[]` |
+| `trust` | Reseam only: the bundle signer's public key (64 hex characters). A bundle signed by another key is refused. Without it, the key from the release's `patches.json` is used (and must match the bundle) | - |
 
 Each patch source is fetched exactly once and reused across all apps that reference the same `(source, version)` pair.
 
@@ -150,7 +155,48 @@ A list of keyword strings to search for in the release notes. If not specified, 
 
 - Add your app entries to `config.toml` with a `[AppName.patches]` table pointing to your patch repo, and set `brand` accordingly (see the configuration table above for all available options).
 
-5. 🔑 **Keystore**:
+5. 🌱 **Root module builds** (`build-mode = "module"` or `"both"`):
+
+- Builds a flashable `*-module.zip` for **Magisk, KernelSU and APatch** that bind-mounts the patched APK over the original app, so the original package name is kept and **MicroG/GmsCore is not needed**. The GmsCore/MicroG patch is disabled automatically for these builds.
+- The module includes the stock APK and installs it when the installed version doesn't match. If the stock app was downloaded as a bundle (`.apkm`), install that exact version yourself before flashing.
+- Turn off Play Store auto-updates for the app, otherwise an update unmounts the patch (the module description shows the mount status).
+
+```toml
+[YouTube]
+build-mode = "both"   # APK + root module
+```
+
+6. 🧩 **Morphe and Reseam patchers**:
+
+Patch authors publish either Morphe bundles (`.mpp`) or Reseam bundles (`.reseam`). For every patch source the builder downloads the release and looks at its files: `.mpp` → [Morphe CLI](https://github.com/MorpheApp/morphe-desktop), `.reseam` → [Reseam CLI](https://github.com/reseam/reseam). anddea, for example, ships `.mpp` up to `v4.4.0-dev.9` and `.reseam` from `v5.0.0-dev.1`, so `version = "dev"` keeps working when anddea switches, and a pinned old tag still builds with Morphe. One app can't mix both kinds of sources.
+
+- **Reseam CLI**: the official `reseam-linux-x64` binary from [reseam/reseam releases](https://github.com/reseam/reseam/releases), checked against the sha256 digest GitHub publishes for it. It needs Java 17+ (the workflow installs 21). Set `RESEAM_BIN` to use a binary you built yourself. Reseam's Java heap is set to `2g` unless you set `RESEAM_JVM_HEAP`.
+- **Trust**: Reseam refuses bundles from signers you don't trust. Pin the key with `trust = "..."` in the patches table (`reseam bundle list <file>.reseam` prints it).
+- **patcher-args**: write them Morphe-style; for Reseam they are translated: `-e 'Patch'` → `--enable`, `-d` → `--disable`, `-Okey=value` after `-e 'Patch'` → `--option "Patch.key=value"`, `--exclusive` → `--preset none`, `-f` → `--ignore-versions`. Reseam-only flags such as `--leave-out-failed` are passed through. Patch names and option keys must exist in the bundle you build with (`reseam bundle list --json` shows them).
+- **Versions**: `version = "auto"` picks the app version most patches support (newest on a tie), like Morphe.
+- **Root modules**: built with `reseam patch --mount`, which leaves out patches that edit the manifest (such as GmsCore support). A Reseam module needs a full APK, not a split bundle.
+- **Split bundles**: when the stock app only exists as an `.apkm`, Reseam writes an `.apks` (install it with Reseam Manager or SAI); Morphe merges it into one `.apk`.
+- **Signing**: Reseam signs only with **ECDSA P-256** keys (APK Signature Scheme v2, Android 7+), so it can't reuse the RSA key of Morphe builds. An app built by Morphe and the same app built by Reseam have different signatures: uninstall once when switching. Create a Reseam keystore with `uv run main.py reseam-keygen` (writes `reseam.p12`, which is git-ignored) and add `RESEAM_KEYSTORE_BASE64` (`base64 -w 0 reseam.p12`) and `RESEAM_KEYSTORE_PASS` as repository secrets. Without them every run signs with a new key and updates won't install.
+
+7. 📨 **Telegram upload (big files)**:
+
+Add `TG_TOKEN` (bot token from @BotFather) and `TG_CHAT` (chat/channel id such as `-1001234567890`, or `@channelname`; the bot must be an admin of the channel) as repository secrets.
+
+The normal Bot API only accepts files up to **50 MB**, which is too small for YouTube and most modules. With only `TG_TOKEN` and `TG_CHAT`, files up to 50 MB are uploaded and every larger file is posted as a message with a **download button that links to the GitHub release asset**. No extra setup is needed, and it works for every release.
+
+To upload large files directly into Telegram instead (up to 2 GB), optionally add:
+
+- `TG_API_ID` and `TG_API_HASH` (see [Creating your Telegram application](https://core.telegram.org/api/obtaining_api_id)):
+  1. Open [my.telegram.org](https://my.telegram.org) and enter your phone number in international format. Telegram sends the login code **inside the Telegram app** (not by SMS). Only you type it; never share it.
+  2. Click **API development tools** and fill in the form: any *App title* and *Short name* (letters/digits, 5–32 characters), platform *Other*. URL and description can stay empty.
+  3. Copy **App api_id** (a number) and **App api_hash**. Telegram says not to share the api_hash, and it can't be revoked, so put it only into GitHub secrets.
+  4. In the repository: **Settings → Secrets and variables → Actions → New repository secret**, once for `TG_API_ID` and once for `TG_API_HASH`. Leave `TG_TOKEN` and `TG_CHAT` as they are.
+
+The bot then uploads over Telegram's MTProto protocol with [Telethon](https://docs.telethon.dev) (`client.start(bot_token=...)`), still as your bot, so files up to about 2 GB work. The api_id/api_hash only identify the "app"; no user account session is created or stored. Secrets are passed as environment variables and never printed. Without these two secrets, files over 50 MB (the Bot API limit) are sent as GitHub download links.
+
+> If my.telegram.org doesn't open in your country, keep using the download-link mode above; it needs no API credentials. The API credentials can only be created by the account owner on my.telegram.org (the login code is sent to your Telegram app and must not be shared), so get them only from a network where that site opens for you.
+
+8. 🔑 **Keystore**:
 
 To sign APKs with a custom keystore, create a `.env` file in the project root:
 
@@ -167,6 +213,8 @@ base64 -w 0 my.keystore
 ```
 
 On **GitHub Actions**, set `KEYSTORE_BASE64`, `KEYSTORE_PASS` and `KEYSTORE_ALIAS` as repository secrets under **Settings → Secrets and variables → Actions** instead of a `.env` file, as they are passed to the build automatically.
+
+These secrets sign **Morphe** builds. Reseam builds use their own ECDSA keystore (`RESEAM_KEYSTORE_BASE64`/`RESEAM_KEYSTORE_PASS`, see the patchers section above).
 
 If no keystore is configured, `morphe.keystore` is used as a fallback if it exists in the project root. If neither is present, the CLI signs with its built-in debug keystore. On **GitHub Actions** this means every release will have a different signature, making app updates **impossible**.
 
