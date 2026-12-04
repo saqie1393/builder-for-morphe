@@ -38,12 +38,13 @@ def _collect(directory: Path) -> list[Path]:
 def _caption(file: Path, tag: str) -> str:
     return f"{file.name}\n{tag}" if tag else file.name
 
-def _upload_bot_api(files: list[Path], token: str, chat: str, tag: str) -> int:
-    failed = 0
+def _upload_bot_api(files: list[Path], token: str, chat: str, tag: str) -> tuple[int, int]:
+    failed = skipped = 0
     for f in files:
         size = f.stat().st_size
         if size > _BOT_API_LIMIT:
             wpr(f"Skipping '{f.name}' ({_mb(size)}): over the Bot API 50 MB limit. Set TG_API_ID and TG_API_HASH to send files up to 2 GB")
+            skipped += 1
             continue
 
         pr(f"Sending '{f.name}' ({_mb(size)}) via Bot API")
@@ -56,13 +57,13 @@ def _upload_bot_api(files: list[Path], token: str, chat: str, tag: str) -> int:
         if result.stdout.strip() != "200":
             failed += 1
             epr(f"Failed to send '{f.name}' (HTTP {result.stdout.strip() or '?'}) {result.stderr.strip()}")
-    return failed
+    return failed, skipped
 
-async def _upload_mtproto(files: list[Path], token: str, chat: str, api_id: int, api_hash: str, tag: str) -> int:
+async def _upload_mtproto(files: list[Path], token: str, chat: str, api_id: int, api_hash: str, tag: str) -> tuple[int, int]:
     from telethon import TelegramClient, errors  # type: ignore[import-not-found]
     from telethon.sessions import StringSession  # type: ignore[import-not-found]
 
-    failed = 0
+    failed = skipped = 0
     async with TelegramClient(StringSession(), api_id, api_hash) as client:  # type: ignore[misc]
         await client.start(bot_token=token)  # type: ignore[misc]
         target = await client.get_input_entity(_chat_target(chat))  # type: ignore[misc]
@@ -70,6 +71,7 @@ async def _upload_mtproto(files: list[Path], token: str, chat: str, api_id: int,
             size = f.stat().st_size
             if size > _MTPROTO_LIMIT:
                 wpr(f"Skipping '{f.name}' ({_mb(size)}): over Telegram's 2 GB limit")
+                skipped += 1
                 continue
 
             pr(f"Sending '{f.name}' ({_mb(size)}) via MTProto")
@@ -86,7 +88,7 @@ async def _upload_mtproto(files: list[Path], token: str, chat: str, api_id: int,
                     await asyncio.sleep(5)
             else:
                 failed += 1
-    return failed
+    return failed, skipped
 
 def main() -> None:
     if len(sys.argv) != 2:
@@ -107,14 +109,18 @@ def main() -> None:
     if api_id and api_hash:
         if not api_id.isdigit():
             abort("TG_API_ID must be a number")
-        failed = asyncio.run(_upload_mtproto(files, token, chat, int(api_id), api_hash, tag))
+        failed, skipped = asyncio.run(_upload_mtproto(files, token, chat, int(api_id), api_hash, tag))
     else:
         wpr("TG_API_ID/TG_API_HASH not set: using Bot API, files over 50 MB will be skipped")
-        failed = _upload_bot_api(files, token, chat, tag)
+        failed, skipped = _upload_bot_api(files, token, chat, tag)
 
     if failed:
         abort(f"{failed} file(s) failed to upload")
-    pr("All files sent to Telegram")
+    sent = len(files) - failed - skipped
+    if skipped:
+        wpr(f"Sent {sent} file(s) to Telegram, skipped {skipped} (too large)")
+    else:
+        pr(f"All {sent} file(s) sent to Telegram")
 
 if __name__ == "__main__":
     main()
