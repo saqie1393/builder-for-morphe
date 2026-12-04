@@ -18,7 +18,7 @@ import sys
 from datetime import datetime
 from typing import Any
 
-from src.core.config import CONFIG_PATH, AppEntry, load_toml, parse_app_entries, parse_config
+from src.core.config import CONFIG_PATH, VARIANTS, AppEntry, load_toml, parse_app_entries, parse_config
 from src.core.logger import IS_GITHUB, abort, epr
 from src.core.network import NetworkManager, ResourceNotFoundError
 
@@ -95,15 +95,23 @@ def get_matrix(source: str) -> None:
                     except Exception as exc:
                         epr(f"Failed to fetch changelog for '{patches_source}': {exc}")
 
+    # VARIANT: "both" (default), "nonroot" or "root". Each app gets one job per variant it
+    # offers (build-mode), so non-root APKs and root modules build independently.
+    wanted = os.getenv("VARIANT", "both").strip().lower() or "both"
+    if wanted not in (*VARIANTS, "both"):
+        abort(f"Unknown VARIANT '{wanted}'. Valid: {', '.join(VARIANTS)}, both")
+
     changelog_lower = changelog_text.lower()
     include: list[dict[str, str]] = []
     for entry in staged:
         if filter_changelog and entry.changelog_keywords and changelog_text and not any(kw in changelog_lower for kw in entry.changelog_keywords):
             continue
-        if entry.arch == "both":
-            include.extend([{"id": entry.table, "arch": "arm64-v8a"}, {"id": entry.table, "arch": "armeabi-v7a"}])
-        else:
-            include.append({"id": entry.table})
+        arches = ("arm64-v8a", "armeabi-v7a") if entry.arch == "both" else ("",)
+        for variant in entry.variants:
+            if wanted not in ("both", variant):
+                continue
+            for arch in arches:
+                include.append({"id": entry.table, "variant": variant} | ({"arch": arch} if arch else {}))
 
     if not include:
         abort(f"No apps found for patch source '{source}'")

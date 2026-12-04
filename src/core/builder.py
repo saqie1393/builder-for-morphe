@@ -32,7 +32,12 @@ from src.core.prebuilts import (
     fetch_reseam_cli,
     get_highest_ver,
 )
-from src.core.reseam import ReseamPatcher, ReseamSigning, prepare_reseam_signing
+from src.core.reseam import (
+    MountUnsupportedError,
+    ReseamPatcher,
+    ReseamSigning,
+    prepare_reseam_signing,
+)
 from src.scrapers.base import BaseScraper, DownloadResult, ScraperError
 
 _failed_signatures: set[str] = set()
@@ -40,6 +45,15 @@ _failed_signatures: set[str] = set()
 
 class BuilderError(Exception):
     pass
+
+class RootUnsupportedError(Exception):
+    """The app can't be built as a root module (not an error of the build itself)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+
+# build.md line for a variant that was skipped because the app doesn't support it
+SKIPPED_PREFIX = "- ⚪ »"
 
 def _make_scraper(source: str, net: NetworkManager) -> BaseScraper:
     from src.scrapers.apkmirror import APKMirrorScraper
@@ -145,19 +159,22 @@ def _verify_sig(dl_result: DownloadResult, pkg_name: str, patcher: PatcherCLI, t
         if not patcher.check_signature(apk_path, pkg_name):
             raise SignatureError("Bundle APK signature mismatch")
 
-def _output_base(entry: AppEntry, arch: str, version: str) -> str:
+def _output_base(entry: AppEntry, arch: str, version: str, variant: str) -> str:
+    """e.g. 'youtube-revanced-extended-nonroot-v21.39.525-all' or '...-root-v21.39.525-arm64-v8a'."""
     arch_f = arch.replace(" ", "")
     version_f = version.replace(" ", "").lstrip("v")
     base_name = f"{entry.app_name.lower().replace(" ", "-")}-{entry.brand.lower().replace(" ", "-")}"
-    return f"{base_name}-v{version_f}-{arch_f}"
+    return f"{base_name}-{variant}-v{version_f}-{arch_f}"
 
 def _apply_patch(entry: AppEntry, arch: str, version: str, force: bool, patcher: PatcherCLI, list_patches: str, dl_result: DownloadResult, root: bool = False) -> Path:
     auto_patches = patcher.resolve_auto_patches(list_patches)
-    final_args = patcher.build_patch_args(patches=entry.patches, extra_args=entry.patcher_args, arch=arch, auto_patches=auto_patches, exclusive=entry.exclusive_patches, force=force, root=root)
-    apk_name = f"{_output_base(entry, arch, version)}{'-root' if root else ''}{patcher.output_ext(dl_result.is_bundle)}"
+    # Root builds can have their own patcher-args (root-patcher-args), e.g. without GmsCore options
+    extra_args = entry.root_patcher_args if root and entry.root_patcher_args is not None else entry.patcher_args
+    final_args = patcher.build_patch_args(patches=entry.patches, extra_args=extra_args, arch=arch, auto_patches=auto_patches, exclusive=entry.exclusive_patches, force=force, root=root)
+    apk_name = f"{_output_base(entry, arch, version, 'root' if root else 'nonroot')}{patcher.output_ext(dl_result.is_bundle)}"
     patched_apk = TEMP_DIR / apk_name
 
-    pr(f"Building '{entry.table}'{' (root module)' if root else ''}")
+    pr(f"Building '{entry.table}' {'root module' if root else 'non-root APK'}")
     patcher.patch(dl_result.path, patched_apk, final_args)
     if root:
         return patched_apk
@@ -165,17 +182,31 @@ def _apply_patch(entry: AppEntry, arch: str, version: str, force: bool, patcher:
     shutil.move(patched_apk, apk_output)
     return apk_output
 
-def _build_root_module(entry: AppEntry, arch: str, version: str, force: bool, patcher: PatcherCLI, list_patches: str, dl_result: DownloadResult, pkg_name: str) -> Path:
-    if patcher.engine == "reseam" and dl_result.is_bundle:
-        raise PatcherError("Reseam root modules need a full APK, but the stock download is a split bundle (.apkm)")
-    patched_apk = _apply_patch(entry, arch, version, force, patcher, list_patches, dl_result, root=True)
-    stock_apk: Path | None = dl_result.path
+def root_unsupported_reason(dl_result: DownloadResult) -> str | None:
+    """
+    Why a root module can't be built from this stock download, or None if it can.
+
+    A root module bind-mounts the patched APK over the installed app's base.apk and installs the
+    stock APK it carries first, so the device runs one full APK signed by the app's developer.
+    That needs a full (non-split) stock APK: from a split bundle (.apkm) the module would have to
+    mount a merged APK over a split install, and Android would keep loading the installed splits
+    next to it, which does not work reliably. Reseam's own mount builds of split apps must match
+    the splits of one particular phone, which a CI build can't know either.
+    """
     if dl_result.is_bundle:
-        wpr(f"Stock '{entry.table}' is a bundle (.apkm): the module can't install it, so '{pkg_name}' {version} must already be installed on the device")
-        stock_apk = None
+        return "the stock app is only available as a split bundle (.apkm), and root modules need a full APK"
+    return None
+
+def _build_root_module(entry: AppEntry, arch: str, version: str, force: bool, patcher: PatcherCLI, list_patches: str, dl_result: DownloadResult, pkg_name: str) -> Path:
+    if reason := root_unsupported_reason(dl_result):
+        raise RootUnsupportedError(reason)
     try:
-        out_zip = BUILD_DIR / f"{_output_base(entry, arch, version)}-module.zip"
-        return build_module(patched_apk, stock_apk, out_zip, pkg_name=pkg_name, version=version, app_name=entry.app_name, brand=entry.brand)
+        patched_apk = _apply_patch(entry, arch, version, force, patcher, list_patches, dl_result, root=True)
+    except MountUnsupportedError as exc:
+        raise RootUnsupportedError(str(exc)) from exc
+    try:
+        out_zip = BUILD_DIR / f"{_output_base(entry, arch, version, 'root')}.zip"
+        return build_module(patched_apk, dl_result.path, out_zip, pkg_name=pkg_name, version=version, app_name=entry.app_name, brand=entry.brand)
     finally:
         patched_apk.unlink(missing_ok=True)
 
@@ -203,22 +234,25 @@ def _build_single(entry: AppEntry, arch: str, label: str, net: NetworkManager, p
             epr(f"Building '{label}' failed! {exc}")
         return []
 
-    # APK and module builds are independent: one failing must not drop the other
+    # Non-root and root builds are independent: one failing must not drop the other
     lines: list[str] = []
-    if entry.build_mode in ("apk", "both"):
+    if "nonroot" in entry.variants:
         try:
             apk_output = _apply_patch(entry, arch, version, force, patcher, list_patches, dl_result)
-            pr(f"Built {label}: '{apk_output}'")
-            lines.append(f"- 🟢 » {label}: {_release_link(apk_output.name, version)}")
+            pr(f"Built {label} (non-root): '{apk_output}'")
+            lines.append(f"- 🟢 » {label} (non-root APK): {_release_link(apk_output.name, version)}")
         except (PatcherError, OSError) as exc:
             if not is_interrupted():
-                epr(f"Building '{label}' failed! {exc}")
+                epr(f"Building '{label}' (non-root) failed! {exc}")
 
-    if entry.build_mode in ("module", "both"):
+    if "root" in entry.variants:
         try:
             zip_output = _build_root_module(entry, arch, version, force, patcher, list_patches, dl_result, pkg_name)
             pr(f"Built {label} root module: '{zip_output}'")
             lines.append(f"- 🟢 » {label} (root module): {_release_link(zip_output.name, version)}")
+        except RootUnsupportedError as exc:
+            wpr(f"Not building '{label}' root module: {exc}")
+            lines.append(f"{SKIPPED_PREFIX} {label} (root module): not supported, {exc}")
         except (PatcherError, OSError, ValueError) as exc:
             if not is_interrupted():
                 epr(f"Building '{label}' root module failed! {exc}")

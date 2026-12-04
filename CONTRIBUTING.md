@@ -107,7 +107,8 @@ apkmirror-dlurl = "https://www.apkmirror.com/apk/inc/app"
 | `patcher-args` | Extra arguments passed directly to Morphe CLI | `-` | Per-app |
 | `skip-sigcheck` | Completely bypasses signature checks for this app (see note below) | `false` | **Per-app only** |
 | `enabled` | Set to `false` to skip this entry | `true` | Per-app |
-| `build-mode` | `apk` (non-root APK), `module` (root module zip for Magisk / KernelSU / APatch) or `both` | `apk` | Global / Per-app |
+| `build-mode` | `apk` (non-root APK), `module` (root module zip for Magisk / KernelSU / APatch) or `both` (each in its own CI job) | `apk` (this repo's `config.toml` sets `both`) | Global / Per-app |
+| `root-patcher-args` | patcher-args for the root variant only (replaces `patcher-args` there) | same as `patcher-args` | Per-app |
 | `patcher` | `auto` (Morphe for `.mpp` releases, Reseam for `.reseam` releases), `morphe` or `reseam` (fail if the patches don't match) | `auto` | Global / Per-app |
 | `reseam-cli-source` | GitHub or GitLab repo for the Reseam CLI | `github:reseam/reseam` | Global / Per-app |
 | `reseam-cli-version` | Reseam CLI version (`latest` or a tag like `v1.4.0`) | `latest` | Global / Per-app |
@@ -155,15 +156,29 @@ A list of keyword strings to search for in the release notes. If not specified, 
 
 - Add your app entries to `config.toml` with a `[AppName.patches]` table pointing to your patch repo, and set `brand` accordingly (see the configuration table above for all available options).
 
-5. 🌱 **Root module builds** (`build-mode = "module"` or `"both"`):
+5. 🌱 **Root and non-root variants** (`build-mode`):
 
-- Builds a flashable `*-module.zip` for **Magisk, KernelSU and APatch** that bind-mounts the patched APK over the original app, so the original package name is kept and **MicroG/GmsCore is not needed**. The GmsCore/MicroG patch is disabled automatically for these builds.
-- The module includes the stock APK and installs it when the installed version doesn't match. If the stock app was downloaded as a bundle (`.apkm`), install that exact version yourself before flashing.
-- Turn off Play Store auto-updates for the app, otherwise an update unmounts the patch (the module description shows the mount status).
+Every app can be built as two independent variants:
+
+| Variant | File | Installs as | Needs |
+|:-------:|:----:|:-----------:|:-----:|
+| non-root | `<app>-<brand>-nonroot-v<version>-<arch>.apk` (`.apks` for Reseam builds of split apps) | its own app (YouTube apps get a new package name through GmsCore support) | [MicroG-RE](https://github.com/MorpheApp/MicroG-RE/releases) for Google sign-in in YouTube apps |
+| root | `<app>-<brand>-root-v<version>-<arch>.zip` | a Magisk / KernelSU / APatch module that bind-mounts the patched APK over the original app | root; no MicroG (the package name is kept) |
+
+- `build-mode = "both"` builds both, `"apk"` only non-root, `"module"` only root. In CI each variant of each app (and each arch with `arch = "both"`) is a separate job, so one failing doesn't stop the others. The **Build APKs** workflow has a `variant` input (`both`, `nonroot`, `root`); locally use `uv run main.py <App> [arch] --variant nonroot|root`.
+- **What makes a root build possible** (checked by the builder, not assumed):
+  - The stock app must be available as a **full APK**. The module installs that stock APK first (signed by the app's developer, so data is kept): this also replaces a Play Store split install, which a full patched APK can't be mounted over. Apps that APKMirror only offers as split bundles (`.apkm`) are reported as `⚪ not supported` in the release notes, and the job builds nothing for them.
+  - The package name must stay the same: Morphe builds disable the GmsCore/MicroG patch automatically, and Reseam builds use `reseam patch --mount`, which leaves out every patch that edits `AndroidManifest.xml` (and patches that depend on them).
+  - The patches must work without manifest changes. A Reseam mount build that ends up with **no** applied patches is refused (`⚪ not supported`) instead of releasing a module that is really the stock app. Example: anddea v5's YouTube settings patch edits the manifest and everything depends on it, so this repo builds the YouTube root module from anddea v4.4.0-dev.9 with Morphe (`[YouTube-anddea-root]`), while YT Music root works on v5.
+- `root-patcher-args` sets other patcher-args for root builds only, if a patch you enable for non-root builds should not be in the module.
+- After flashing, turn off Play Store auto-updates for the app. The module description shows whether it is mounted; after an app update, flash the module of the new version.
 
 ```toml
-[YouTube]
-build-mode = "both"   # APK + root module
+build-mode = "both"            # all apps: non-root APK + root module
+
+[YouTube-anddea]
+build-mode = "apk"             # this app: non-root only
+root-patcher-args = "-e 'Return YouTube Username'"
 ```
 
 6. 🧩 **Morphe and Reseam patchers**:
@@ -174,9 +189,17 @@ Patch authors publish either Morphe bundles (`.mpp`) or Reseam bundles (`.reseam
 - **Trust**: Reseam refuses bundles from signers you don't trust. Pin the key with `trust = "..."` in the patches table (`reseam bundle list <file>.reseam` prints it).
 - **patcher-args**: write them Morphe-style; for Reseam they are translated: `-e 'Patch'` → `--enable`, `-d` → `--disable`, `-Okey=value` after `-e 'Patch'` → `--option "Patch.key=value"`, `--exclusive` → `--preset none`, `-f` → `--ignore-versions`. Reseam-only flags such as `--leave-out-failed` are passed through. Patch names and option keys must exist in the bundle you build with (`reseam bundle list --json` shows them).
 - **Versions**: `version = "auto"` picks the app version most patches support (newest on a tie), like Morphe.
-- **Root modules**: built with `reseam patch --mount`, which leaves out patches that edit the manifest (such as GmsCore support). A Reseam module needs a full APK, not a split bundle.
+- **Root modules**: built with `reseam patch --mount`, which leaves out patches that edit the manifest (such as GmsCore support). Like every module, it needs a full stock APK, not a split bundle.
 - **Split bundles**: when the stock app only exists as an `.apkm`, Reseam writes an `.apks` (install it with Reseam Manager or SAI); Morphe merges it into one `.apk`.
-- **Signing**: Reseam signs only with **ECDSA P-256** keys (APK Signature Scheme v2, Android 7+), so it can't reuse the RSA key of Morphe builds. An app built by Morphe and the same app built by Reseam have different signatures: uninstall once when switching. Create a Reseam keystore with `uv run main.py reseam-keygen` (writes `reseam.p12`, which is git-ignored) and add `RESEAM_KEYSTORE_BASE64` (`base64 -w 0 reseam.p12`) and `RESEAM_KEYSTORE_PASS` as repository secrets. Without them every run signs with a new key and updates won't install.
+- **Signing**: Reseam signs only with **ECDSA P-256** keys (APK Signature Scheme v2, Android 7+), so it can't reuse the RSA key of Morphe builds. An app built by Morphe and the same app built by Reseam have different signatures: uninstall once when switching. Without `RESEAM_KEYSTORE_BASE64` and `RESEAM_KEYSTORE_PASS` every run signs with a new key and updates won't install. Two ways to create them:
+  - **Without a PC** (phone only): the **Setup signing key** workflow creates the key on GitHub's runner and saves both secrets directly; the key never leaves GitHub and is never printed. GitHub's built-in token can't write secrets, so it needs a short-lived token once:
+    1. github.com → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**. Expiration 7 days, *Only select repositories* → this repo, *Repository permissions* → **Secrets: Read and write** (nothing else).
+    2. This repo → **Settings → Secrets and variables → Actions → New repository secret**: name `SECRETS_PAT`, value the token.
+    3. **Actions → Setup signing key → Run workflow** (works in the GitHub mobile app). It refuses to replace an existing key unless you tick `overwrite`.
+    4. Delete the `SECRETS_PAT` secret and the token afterwards.
+  - **With a PC**: `uv run main.py reseam-keygen` writes `reseam.p12` (git-ignored) and prints its password; add `RESEAM_KEYSTORE_BASE64` (`base64 -w 0 reseam.p12`) and `RESEAM_KEYSTORE_PASS` as repository secrets.
+  
+  GitHub secrets can't be read back, so the key can't be downloaded later. If it is lost or replaced, the next build needs one uninstall. Root modules are not affected, because a mounted app keeps the original app's signature.
 
 7. 📨 **Telegram upload (big files)**:
 

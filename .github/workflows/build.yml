@@ -19,6 +19,20 @@ on:
           - paresh
           - de-vanced
           - tiktok
+      variant:
+        description: 'Build variants (root = Magisk/KernelSU/APatch module, only for apps that support it)'
+        required: true
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - nonroot
+          - root
+      publish:
+        description: 'Publish the release and send to Telegram (off = keep a private draft release for testing)'
+        required: true
+        default: true
+        type: boolean
   workflow_call:
     inputs:
       patch_source:
@@ -26,6 +40,12 @@ on:
         type: string
       filter_changelog:
         default: false
+        type: boolean
+      variant:
+        default: 'both'
+        type: string
+      publish:
+        default: true
         type: boolean
 
 permissions:
@@ -63,6 +83,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           VER="$(date +%y.%m.%d)-${{ inputs.patch_source }}"
+          # Test builds (publish = false) use their own draft release, so they never touch a real one
+          if [ "${{ inputs.publish }}" = "false" ]; then VER="${VER}-test"; fi
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
           if gh release view "$VER" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release edit "$VER" --draft --repo "$GITHUB_REPOSITORY"
@@ -74,6 +96,7 @@ jobs:
         id: set-matrix
         env:
           FILTER_CHANGELOG: ${{ inputs.filter_changelog }}
+          VARIANT: ${{ inputs.variant || 'both' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           RESULT="$(uv run python -m src.scripts.matrix get-matrix '${{ inputs.patch_source }}')"
@@ -82,6 +105,7 @@ jobs:
 
   run:
     needs: prepare
+    name: ${{ matrix.id }} (${{ matrix.variant }}${{ matrix.arch && format(', {0}', matrix.arch) || '' }})
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -124,7 +148,7 @@ jobs:
           # Reseam signs with its own ECDSA P-256 PKCS#12 keystore (create one with: uv run main.py reseam-keygen)
           RESEAM_KEYSTORE_BASE64: ${{ secrets.RESEAM_KEYSTORE_BASE64 }}
           RESEAM_KEYSTORE_PASS: ${{ secrets.RESEAM_KEYSTORE_PASS }}
-        run: uv run main.py ${{ matrix.id }} ${{ matrix.arch }}
+        run: uv run main.py ${{ matrix.id }} ${{ matrix.arch }} --variant ${{ matrix.variant }}
 
       - name: Upload APKs and root modules to draft release
         if: always()
@@ -145,7 +169,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.version }}
-          LABEL: ${{ matrix.id }}${{ matrix.arch && format('-{0}', matrix.arch) || '' }}
+          LABEL: ${{ matrix.id }}-${{ matrix.variant }}${{ matrix.arch && format('-{0}', matrix.arch) || '' }}
         run: |
           [[ -f build.md ]] || exit 0
           [[ -s build.md ]] || exit 0
@@ -208,20 +232,24 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.version }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          PUBLISH: ${{ inputs.publish != false }}
         run: |
           uv run python -m src.scripts.logs combine-logs logs | sed "s/{TAG}/$TAG/g" > final.md
-          if [ "$PRERELEASE" = "true" ]; then
+          if [ "$PUBLISH" != "true" ]; then
+            echo "::notice title=Test build::Release '$TAG' kept as a private draft (publish = false)"
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file final.md
+          elif [ "$PRERELEASE" = "true" ]; then
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --title "$TAG" --notes-file final.md
           else
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --title "$TAG" --notes-file final.md
           fi
 
       - name: Send Telegram notification
-        if: steps.check.outputs.has_apks == 'true' && env.TG_TOKEN != '' && env.TG_CHAT != ''
+        if: steps.check.outputs.has_apks == 'true' && inputs.publish != false && env.TG_TOKEN != '' && env.TG_CHAT != ''
         run: uv run python -m src.scripts.telegram notify '${{ inputs.patch_source }}'
 
       - name: Upload APKs and modules directly to Telegram
-        if: steps.check.outputs.has_apks == 'true' && env.TG_TOKEN != '' && env.TG_CHAT != ''
+        if: steps.check.outputs.has_apks == 'true' && inputs.publish != false && env.TG_TOKEN != '' && env.TG_CHAT != ''
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.version }}

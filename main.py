@@ -22,7 +22,7 @@ from copy import replace
 from pathlib import Path
 
 from src.core.builder import run_build
-from src.core.config import BUILD_DIR, CONFIG_PATH, TEMP_DIR, VALID_ARCHES, AppEntry, load_toml, parse_app_entries, parse_config
+from src.core.config import BUILD_DIR, CONFIG_PATH, TEMP_DIR, VALID_ARCHES, VARIANTS, AppEntry, load_toml, parse_app_entries, parse_config, variant_build_mode
 from src.core.logger import abort, epr, mark_interrupted, pr
 from src.core.network import NetworkManager
 
@@ -57,7 +57,7 @@ def _require_java(min_version: int = 21) -> None:
     if version < min_version:
         abort(f"Java {version} found, but Java {min_version}+ is required")
 
-def _build(target_app: str | None = None, arch_override: str | None = None) -> int:
+def _build(target_app: str | None = None, arch_override: str | None = None, variant: str | None = None) -> int:
     _require_java()
     data = load_toml(CONFIG_PATH)
     main_cfg = parse_config(data)
@@ -68,6 +68,15 @@ def _build(target_app: str | None = None, arch_override: str | None = None) -> i
 
     if arch_override:
         entries = [replace(e, arch=arch_override) for e in entries]
+
+    if variant:
+        # Build only one variant (non-root APK or root module) of each app, if the app offers it
+        for e in entries:
+            if variant not in e.variants:
+                epr(f"'{e.table}' has no {variant} variant (build-mode = \"{e.build_mode}\"), skipping it")
+        entries = [replace(e, build_mode=variant_build_mode(variant)) for e in entries if variant in e.variants]
+        if not entries:
+            abort(f"No app to build as {variant}")
 
     TEMP_DIR.mkdir(parents=True, exist_ok=True)
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
@@ -123,7 +132,17 @@ def _sigint_handler(sig: int, frame: object) -> None:
 def main() -> None:
     signal.signal(signal.SIGINT, _sigint_handler)
     _load_dotenv()
-    match sys.argv[1:]:
+    args = sys.argv[1:]
+    variant: str | None = None
+    if "--variant" in args:
+        i = args.index("--variant")
+        if i + 1 >= len(args) or args[i + 1] not in (*VARIANTS, "both"):
+            abort(f"--variant needs one of: {', '.join(VARIANTS)}, both")
+        variant = None if args[i + 1] == "both" else args[i + 1]
+        del args[i:i + 2]
+    if variant and len(args) == 0:
+        sys.exit(_build(variant=variant))
+    match args:
         case []:
             sys.exit(_build())
         case ["clear"]:
@@ -131,12 +150,12 @@ def main() -> None:
         case ["reseam-keygen"]:
             sys.exit(_reseam_keygen())
         case [target, *rest] if not rest or rest[0] in VALID_ARCHES:
-            sys.exit(_build(target_app=target, arch_override=rest[0] if rest else None))
+            sys.exit(_build(target_app=target, arch_override=rest[0] if rest else None, variant=variant))
         case [_, arch]:
             abort(f"Unknown arch '{arch}'. Valid: {', '.join(sorted(VALID_ARCHES))}")
         case _:
             epr(f"Unknown command: {' '.join(sys.argv[1:])}")
-            abort("Usage: main.py [target] [arch] | clear | reseam-keygen")
+            abort("Usage: main.py [target] [arch] [--variant nonroot|root|both] | clear | reseam-keygen")
 
 if __name__ == "__main__":
     main()

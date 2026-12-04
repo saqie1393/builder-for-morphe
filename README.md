@@ -14,6 +14,7 @@ You can use [this repository](https://github.com/nvbangg/builder-for-morphe) to 
 - 🧩 **Many pre-configured apps:** just set `enabled = true` for the apps you want.
 - 🏗️ **Template support:** use this repository as a [template](https://github.com/new?template_name=builder-for-morphe&template_owner=nvbangg) for private builds or personal development.
 - 🔁 **[Automatic upstream sync](CONTRIBUTING.md#-sync-upstream):** pull in bug fixes and new features while still preserving your own configuration.
+- 🌱 **Root and non-root builds:** every app as an installable APK and, where the app supports it, as a Magisk / KernelSU / APatch module ([details](CONTRIBUTING.md#%EF%B8%8F-configuration)).
 - 🔄 **Auto-updates:** supports automatic updates through [Obtainium](https://github.com/ImranR98/Obtainium) using releases from your own fork.
 - ✨ **And much more!**
 </details>
