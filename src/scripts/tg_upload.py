@@ -22,7 +22,7 @@ from src.core.logger import abort, epr, pr, wpr
 
 _BOT_API_LIMIT = 50 * 1024 * 1024
 _MTPROTO_LIMIT = 2000 * 1024 * 1024
-_EXTS = (".apk", ".zip")
+_EXTS = (".apk", ".apks", ".zip")
 
 
 def _chat_target(chat: str) -> int | str:
@@ -99,7 +99,7 @@ def main() -> None:
     directory = Path(sys.argv[1])
     files = _collect(directory) if directory.is_dir() else []
     if not files:
-        wpr(f"No .apk or .zip files found in '{directory}'")
+        wpr(f"No .apk, .apks or .zip files found in '{directory}'")
         return
 
     tag = os.getenv("TAG", "")

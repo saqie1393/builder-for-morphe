@@ -24,7 +24,15 @@ from src.core.logger import IS_GITHUB, epr, is_interrupted, pr, wpr
 from src.core.module import build_module
 from src.core.network import NetworkError, NetworkManager
 from src.core.patcher import PatcherCLI, PatcherError, SignatureError
-from src.core.prebuilts import APKSIGNER, fetch_cli, fetch_mpp, get_highest_ver
+from src.core.prebuilts import (
+    APKSIGNER,
+    PatchBundle,
+    fetch_cli,
+    fetch_patches,
+    fetch_reseam_cli,
+    get_highest_ver,
+)
+from src.core.reseam import ReseamPatcher, ReseamSigning, prepare_reseam_signing
 from src.scrapers.base import BaseScraper, DownloadResult, ScraperError
 
 _failed_signatures: set[str] = set()
@@ -146,7 +154,7 @@ def _output_base(entry: AppEntry, arch: str, version: str) -> str:
 def _apply_patch(entry: AppEntry, arch: str, version: str, force: bool, patcher: PatcherCLI, list_patches: str, dl_result: DownloadResult, root: bool = False) -> Path:
     auto_patches = patcher.resolve_auto_patches(list_patches)
     final_args = patcher.build_patch_args(patches=entry.patches, extra_args=entry.patcher_args, arch=arch, auto_patches=auto_patches, exclusive=entry.exclusive_patches, force=force, root=root)
-    apk_name = f"{_output_base(entry, arch, version)}{'-root' if root else ''}.apk"
+    apk_name = f"{_output_base(entry, arch, version)}{'-root' if root else ''}{patcher.output_ext(dl_result.is_bundle)}"
     patched_apk = TEMP_DIR / apk_name
 
     pr(f"Building '{entry.table}'{' (root module)' if root else ''}")
@@ -158,6 +166,8 @@ def _apply_patch(entry: AppEntry, arch: str, version: str, force: bool, patcher:
     return apk_output
 
 def _build_root_module(entry: AppEntry, arch: str, version: str, force: bool, patcher: PatcherCLI, list_patches: str, dl_result: DownloadResult, pkg_name: str) -> Path:
+    if patcher.engine == "reseam" and dl_result.is_bundle:
+        raise PatcherError("Reseam root modules need a full APK, but the stock download is a split bundle (.apkm)")
     patched_apk = _apply_patch(entry, arch, version, force, patcher, list_patches, dl_result, root=True)
     stock_apk: Path | None = dl_result.path
     if dl_result.is_bundle:
@@ -214,25 +224,57 @@ def _build_single(entry: AppEntry, arch: str, label: str, net: NetworkManager, p
                 epr(f"Building '{label}' root module failed! {exc}")
     return lines
 
-def _submit_entries(entries: list[AppEntry], pool: ThreadPoolExecutor, net: NetworkManager, ks_path: Path | None, strict_sigcheck: bool) -> list[Future[list[str]]]:
-    futures: list[Future[list[str]]] = []
-    cli_cache: dict[tuple[str, str], Path] = {}
-    for e in entries:
-        if not e.dl_urls:
-            continue
+def _make_patcher(entry: AppEntry, bundles: dict[tuple[str, str], PatchBundle], net: NetworkManager, ks_path: Path | None,
+                  cli_cache: dict[tuple[str, str, str], Path], signing: dict[str, ReseamSigning | None]) -> PatcherCLI | None:
+    """Patcher for the engine the app's patch bundles were built for (Morphe .mpp or Reseam .reseam)."""
+    engines = {b.engine for b in bundles.values()}
+    if len(engines) > 1:
+        epr(f"'{entry.table}' mixes Morphe (.mpp) and Reseam (.reseam) patch sources, which can't be applied together")
+        return None
+    engine = engines.pop()
+    if entry.patcher not in ("auto", engine):
+        epr(f"'{entry.table}' sets patcher = \"{entry.patcher}\", but its patches are {engine} bundles")
+        return None
 
-        key = (e.cli_source, e.cli_version)
+    if engine == "morphe":
+        key = ("morphe", entry.cli_source, entry.cli_version)
         if key not in cli_cache:
             try:
-                cli_cache[key] = fetch_cli(e.cli_source, e.cli_version, net)
+                cli_cache[key] = fetch_cli(entry.cli_source, entry.cli_version, net)
             except Exception as exc:
-                epr(f"Could not fetch CLI '{e.cli_source}': {exc}")
+                epr(f"Could not fetch CLI '{entry.cli_source}': {exc}")
+                return None
+        return PatcherCLI(cli_cache[key], {k: b.path for k, b in bundles.items()}, APKSIGNER, ks_path=ks_path)
+
+    key = ("reseam", entry.reseam_cli_source, entry.reseam_cli_version)
+    if key not in cli_cache:
+        try:
+            cli_cache[key] = fetch_reseam_cli(entry.reseam_cli_source, entry.reseam_cli_version, net)
+        except Exception as exc:
+            epr(f"Could not fetch Reseam CLI '{entry.reseam_cli_source}': {exc}")
+            return None
+    if "reseam" not in signing:
+        signing["reseam"] = prepare_reseam_signing()
+    pr(f"Using Reseam patcher for '{entry.table}'")
+    return ReseamPatcher(cli_cache[key], bundles, APKSIGNER, signing=signing["reseam"])
+
+def _submit_entries(entries: list[AppEntry], pool: ThreadPoolExecutor, net: NetworkManager, ks_path: Path | None, strict_sigcheck: bool,
+                    signing: dict[str, ReseamSigning | None]) -> list[Future[list[str]]]:
+    futures: list[Future[list[str]]] = []
+    cli_cache: dict[tuple[str, str, str], Path] = {}
+
+    trust_by_src: dict[tuple[str, str], str] = {}
+    for e in entries:
+        if e.dl_urls:
+            for src, spec in e.patches.items():
+                if spec["trust"]:
+                    trust_by_src.setdefault((src, spec["version"]), spec["trust"])
 
     all_patch_srcs = {(src, spec["version"]) for e in entries if e.dl_urls for src, spec in e.patches.items()}
-    mpp_map: dict[tuple[str, str], Path] = {}
+    bundle_map: dict[tuple[str, str], PatchBundle] = {}
     for src, ver in all_patch_srcs:
         try:
-            mpp_map[(src, ver)] = fetch_mpp(src, ver, net)
+            bundle_map[(src, ver)] = fetch_patches(src, ver, net, trust=trust_by_src.get((src, ver), ""))
         except Exception as exc:
             epr(f"Could not fetch patches from '{src}': {exc}")
 
@@ -244,16 +286,15 @@ def _submit_entries(entries: list[AppEntry], pool: ThreadPoolExecutor, net: Netw
             epr(f"No 'patches' table defined for '{entry.table}'")
             continue
 
-        cli_key = (entry.cli_source, entry.cli_version)
-        if cli_key not in cli_cache:
+        keys = [(src, spec["version"]) for src, spec in entry.patches.items()]
+        if missing := [src for src, ver in keys if (src, ver) not in bundle_map]:
+            epr(f"Skipping '{entry.table}': patches not available from {', '.join(missing)}")
             continue
 
-        app_mpp_map = {(src, spec["version"]): mpp_map[(src, spec["version"])] for src, spec in entry.patches.items() if (src, spec["version"]) in mpp_map}
-        if not app_mpp_map:
-            epr(f"No patch files available for '{entry.table}'")
+        patcher = _make_patcher(entry, {k: bundle_map[k] for k in keys}, net, ks_path, cli_cache, signing)
+        if patcher is None:
             continue
 
-        patcher = PatcherCLI(cli_cache[cli_key], app_mpp_map, APKSIGNER, ks_path=ks_path)
         arches = ("arm64-v8a", "armeabi-v7a") if entry.arch == "both" else (entry.arch,)
         for arch in arches:
             label = entry.app_name if entry.arch == "all" else f"{entry.app_name} ({arch})"
@@ -273,12 +314,15 @@ def run_build(entries: list[AppEntry], config: Config, net: NetworkManager) -> b
         if not (os.getenv("KEYSTORE_PASS") and os.getenv("KEYSTORE_ALIAS")):
             wpr("KEYSTORE_BASE64 is set but KEYSTORE_PASS/KEYSTORE_ALIAS are missing, the custom keystore will NOT be used")
 
+    signing: dict[str, ReseamSigning | None] = {}
     try:
         with ThreadPoolExecutor(max_workers=config.parallel_jobs) as pool:
-            futures = _submit_entries(entries, pool, net, ks_path, config.strict_sigcheck)
+            futures = _submit_entries(entries, pool, net, ks_path, config.strict_sigcheck, signing)
     finally:
         if ks_path:
             ks_path.unlink(missing_ok=True)
+        if (reseam_signing := signing.get("reseam")) and reseam_signing.temporary:
+            reseam_signing.keystore.unlink(missing_ok=True)
 
     for tmp in TEMP_DIR.rglob("tmp*"):
         shutil.rmtree(tmp, ignore_errors=True)

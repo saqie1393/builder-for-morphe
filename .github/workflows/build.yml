@@ -11,6 +11,7 @@ on:
           - morphe
           - morphe-dev
           - revanced-extended
+          - revanced-extended-legacy
           - piko
           - rushi
           - hoo-dles
@@ -120,6 +121,9 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
           KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
+          # Reseam signs with its own ECDSA P-256 PKCS#12 keystore (create one with: uv run main.py reseam-keygen)
+          RESEAM_KEYSTORE_BASE64: ${{ secrets.RESEAM_KEYSTORE_BASE64 }}
+          RESEAM_KEYSTORE_PASS: ${{ secrets.RESEAM_KEYSTORE_PASS }}
         run: uv run main.py ${{ matrix.id }} ${{ matrix.arch }}
 
       - name: Upload APKs and root modules to draft release
@@ -129,7 +133,7 @@ jobs:
           TAG: ${{ needs.prepare.outputs.version }}
         run: |
           shopt -s nullglob
-          apks=(./build/*.apk ./build/*.zip)
+          apks=(./build/*.apk ./build/*.apks ./build/*.zip)
           if [[ ${#apks[@]} -eq 0 ]]; then
             echo "No APKs or modules to upload, skipping"
             exit 0
@@ -185,7 +189,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.version }}
         run: |
-          has=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '[.assets[].name | select(endswith(".apk") or endswith(".zip"))] | length > 0')
+          has=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '[.assets[].name | select(endswith(".apk") or endswith(".apks") or endswith(".zip"))] | length > 0')
           echo "has_apks=${has}" >> "$GITHUB_OUTPUT"
 
       - name: Download logs from draft release
@@ -223,7 +227,7 @@ jobs:
           TAG: ${{ needs.prepare.outputs.version }}
         run: |
           mkdir -p ./telegram_files
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "*.apk" --pattern "*.zip" --dir ./telegram_files || true
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "*.apk" --pattern "*.apks" --pattern "*.zip" --dir ./telegram_files || true
           uv run --with "telethon>=1.40,<2" python -m src.scripts.tg_upload ./telegram_files
 
       - name: Delete empty draft if no APKs

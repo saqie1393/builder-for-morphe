@@ -6,3 +6,6 @@ __pycache__
 /build
 /logs
 build.md
+# Reseam signing keystore (private key): never commit it
+reseam.p12
+*.pk8

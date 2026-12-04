@@ -50,7 +50,7 @@ jobs:
           [ -n "$TAG" ] || { echo "::error::No release found"; exit 1; }
           echo "TAG=$TAG" >> "$GITHUB_ENV"
           mkdir -p ./telegram_files
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "*.apk" --pattern "*.zip" --dir ./telegram_files
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "*.apk" --pattern "*.apks" --pattern "*.zip" --dir ./telegram_files
 
       - name: Send to Telegram
         if: env.TG_TOKEN != '' && env.TG_CHAT != ''

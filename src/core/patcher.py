@@ -89,6 +89,13 @@ def _redact_args(args: list[str | Path]) -> list[str]:
     return [_SECRET_PATTERNS.sub(r"\1***", str(a)) for a in args]
 
 class PatcherCLI:
+    """Morphe CLI patcher (.mpp bundles)."""
+
+    engine = "morphe"
+
+    def output_ext(self, is_bundle: bool) -> str:
+        return ".apk"  # Morphe merges split bundles (APKM) into one APK
+
     def __init__(self, cli_jar: Path, mpp_map: dict[tuple[str, str], Path], apksigner: Path, ks_path: Path | None = None, sig_file: Path = Path("sig.txt")) -> None:
         self.cli_jar = cli_jar
         self.mpp_map = mpp_map
