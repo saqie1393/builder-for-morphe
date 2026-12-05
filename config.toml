@@ -23,7 +23,7 @@ build-mode = "both"
 enabled = true
 app-name = "YouTube"
 brand = "ReVanced-Extended"
-arch = "all"
+arch = "arm64-v8a"   # only arm64 phones are needed: smaller APKs and modules
 version = "auto"
 # uptodown-dlurl is not supported by this builder (only apkmirror-dlurl / github-dlurl)
 apkmirror-dlurl = "https://www.apkmirror.com/apk/google-inc/youtube/"
@@ -44,7 +44,7 @@ enabled = true
 app-name = "YT Music"
 brand = "ReVanced-Extended"
 apkmirror-dlurl = "https://www.apkmirror.com/apk/google-inc/youtube-music"
-arch = "both"
+arch = "arm64-v8a"
 
 [YT-Music-anddea.patches]
 "github:lavinhoque33/revanced-patches" = { version = "latest" }
@@ -165,6 +165,7 @@ brand = "piko"
 # X 12.45.1-prod.01+. The old pin 12.11.0-release.0 fits neither (piko refuses it: "Version 12.11.0 is a NewX").
 # "auto" takes the version piko supports, and Morphe applies only the patches made for it.
 version = "auto"
+arch = "arm64-v8a"
 apkmirror-dlurl = "https://www.apkmirror.com/apk/x-corp/twitter"
 
 [X-Twitter.patches]

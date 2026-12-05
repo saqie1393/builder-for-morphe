@@ -11,6 +11,7 @@
 # ---------------------------------------------------------
 
 import base64
+import hashlib
 import os
 import re
 import shutil
@@ -210,6 +211,14 @@ def _build_root_module(entry: AppEntry, arch: str, version: str, force: bool, pa
     finally:
         patched_apk.unlink(missing_ok=True)
 
+def _file_info(path: Path) -> str:
+    """Size and SHA-256 for the release notes, so a download can be checked before installing or flashing."""
+    digest = hashlib.sha256()
+    with path.open("rb") as fp:
+        for chunk in iter(lambda: fp.read(1 << 20), b""):
+            digest.update(chunk)
+    return f" · {path.stat().st_size / 1_000_000:.1f} MB ({path.stat().st_size:,} bytes) · SHA-256 `{digest.hexdigest()}`"
+
 def _release_link(name: str, version: str) -> str:
     asset = re.sub(r"\.+", ".", re.sub(r"[^a-zA-Z0-9@+\-_.]", ".", name))
     return f"[`{version}`](https://github.com/{os.getenv('GITHUB_REPOSITORY')}/releases/download/{{TAG}}/{asset})" if IS_GITHUB else f"`{version}`"
@@ -240,7 +249,7 @@ def _build_single(entry: AppEntry, arch: str, label: str, net: NetworkManager, p
         try:
             apk_output = _apply_patch(entry, arch, version, force, patcher, list_patches, dl_result)
             pr(f"Built {label} (non-root): '{apk_output}'")
-            lines.append(f"- 🟢 » {label} (non-root APK): {_release_link(apk_output.name, version)}")
+            lines.append(f"- 🟢 » {label} (non-root APK): {_release_link(apk_output.name, version)}{_file_info(apk_output)}")
         except (PatcherError, OSError) as exc:
             if not is_interrupted():
                 epr(f"Building '{label}' (non-root) failed! {exc}")
@@ -249,7 +258,7 @@ def _build_single(entry: AppEntry, arch: str, label: str, net: NetworkManager, p
         try:
             zip_output = _build_root_module(entry, arch, version, force, patcher, list_patches, dl_result, pkg_name)
             pr(f"Built {label} root module: '{zip_output}'")
-            lines.append(f"- 🟢 » {label} (root module): {_release_link(zip_output.name, version)}")
+            lines.append(f"- 🟢 » {label} (root module): {_release_link(zip_output.name, version)}{_file_info(zip_output)}")
         except RootUnsupportedError as exc:
             wpr(f"Not building '{label}' root module: {exc}")
             lines.append(f"{SKIPPED_PREFIX} {label} (root module): not supported, {exc}")
