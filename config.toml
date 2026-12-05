@@ -24,6 +24,9 @@ enabled = true
 app-name = "YouTube"
 brand = "ReVanced-Extended"
 arch = "arm64-v8a"   # only arm64 phones are needed: smaller APKs and modules
+# Root module carries the original Google-signed arm64 split APKs and a patched APK without native
+# libraries (YouTube loads them from the installed arm64 split): about 140 MB instead of 330 MB
+root-stock = "split"
 version = "auto"
 # uptodown-dlurl is not supported by this builder (only apkmirror-dlurl / github-dlurl)
 apkmirror-dlurl = "https://www.apkmirror.com/apk/google-inc/youtube/"
@@ -45,6 +48,8 @@ app-name = "YT Music"
 brand = "ReVanced-Extended"
 apkmirror-dlurl = "https://www.apkmirror.com/apk/google-inc/youtube-music"
 arch = "arm64-v8a"
+# Split root module when APKMirror has a split bundle of the version, otherwise the full arm64 APK
+root-stock = "split"
 
 [YT-Music-anddea.patches]
 "github:lavinhoque33/revanced-patches" = { version = "latest" }

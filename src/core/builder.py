@@ -22,7 +22,7 @@ from pathlib import Path
 
 from src.core.config import BUILD_DIR, TEMP_DIR, AppEntry, Config
 from src.core.logger import IS_GITHUB, epr, is_interrupted, pr, wpr
-from src.core.module import build_module
+from src.core.module import abi_split_name, build_module
 from src.core.network import NetworkError, NetworkManager
 from src.core.patcher import PatcherCLI, PatcherError, SignatureError
 from src.core.prebuilts import (
@@ -187,29 +187,112 @@ def root_unsupported_reason(dl_result: DownloadResult) -> str | None:
     """
     Why a root module can't be built from this stock download, or None if it can.
 
-    A root module bind-mounts the patched APK over the installed app's base.apk and installs the
-    stock APK it carries first, so the device runs one full APK signed by the app's developer.
-    That needs a full (non-split) stock APK: from a split bundle (.apkm) the module would have to
-    mount a merged APK over a split install, and Android would keep loading the installed splits
-    next to it, which does not work reliably. Reseam's own mount builds of split apps must match
-    the splits of one particular phone, which a CI build can't know either.
+    A root module bind-mounts the patched APK over the installed app's base.apk. The patched APK is
+    built from a full (non-split) stock APK: from a split bundle (.apkm) alone the module would have
+    to mount a merged APK whose resources don't match the splits of one particular phone, which a CI
+    build can't know. (root-stock = "split" still patches the full APK and only ships the splits.)
     """
     if dl_result.is_bundle:
         return "the stock app is only available as a split bundle (.apkm), and root modules need a full APK"
     return None
 
-def _build_root_module(entry: AppEntry, arch: str, version: str, force: bool, patcher: PatcherCLI, list_patches: str, dl_result: DownloadResult, pkg_name: str) -> Path:
+def _download_stock_splits(entry: AppEntry, version: str, arch: str, pkg_name: str, scrapers: dict[str, BaseScraper], version_code: str | None) -> Path:
+    """Download the app's split bundle (.apkm) of this version, for root-stock = "split"."""
+    arch_f = arch.replace(" ", "")
+    version_f = version.replace(" ", "").lstrip("v")
+    dest = TEMP_DIR / f"{pkg_name}-v{version_f}-{arch_f}-splits.apk"
+    if (apkm := dest.with_suffix(".apkm")).exists():
+        return apkm
+    errors: list[str] = []
+    for src, url in entry.dl_urls.items():
+        pr(f"Downloading the split bundle of '{entry.table}' from '{src}'")
+        try:
+            result = scrapers[src].download(url, version, dest, arch, entry.dpi, version_code=version_code, bundle_only=True)
+        except (NetworkError, ScraperError) as exc:
+            errors.append(f"{src}: {exc}")
+            continue
+        if result.is_bundle:
+            return result.path
+        result.path.unlink(missing_ok=True)
+        errors.append(f"{src}: not a split bundle")
+    raise BuilderError(f"No split bundle (.apkm) of {version} found ({'; '.join(errors)})")
+
+def _extract_stock_splits(apkm: Path, arch: str, dest_dir: Path) -> list[Path]:
+    """
+    The split APKs of the bundle that a phone with this CPU type installs: every split except the
+    native-library splits of other CPU types (screen-density and language splits are all kept).
+    """
+    other_abis = {abi_split_name(a) for a in ("arm64-v8a", "armeabi-v7a", "x86", "x86_64") if a != arch}
+    out: list[Path] = []
+    with zipfile.ZipFile(apkm) as zf:
+        for info in zf.infolist():
+            name = info.filename
+            if "/" in name or not name.endswith(".apk") or name in other_abis:
+                continue
+            target = dest_dir / name
+            with zf.open(info) as src, target.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+            out.append(target)
+    names = {p.name for p in out}
+    if "base.apk" not in names:
+        raise BuilderError(f"No base.apk inside {apkm.name}")
+    if abi_split_name(arch) not in names:
+        raise BuilderError(f"{apkm.name} has no {abi_split_name(arch)}: the native libraries for {arch} are not in a split")
+    return out
+
+def _without_native_libs(apk: Path, out: Path) -> Path:
+    """Copy of the APK without lib/: in a split-stock root module the app loads them from the installed CPU split."""
+    with zipfile.ZipFile(apk) as zin, zipfile.ZipFile(out, "w") as zout:
+        for info in zin.infolist():
+            if info.filename.startswith("lib/"):
+                continue
+            with zin.open(info) as src, zout.open(info, "w") as dst:
+                shutil.copyfileobj(src, dst)
+    return out
+
+def _build_root_module(entry: AppEntry, arch: str, version: str, force: bool, patcher: PatcherCLI, list_patches: str, dl_result: DownloadResult,
+                       pkg_name: str, scrapers: dict[str, BaseScraper], version_code: str | None, strict_sigcheck: bool) -> Path:
     if reason := root_unsupported_reason(dl_result):
         raise RootUnsupportedError(reason)
-    try:
-        patched_apk = _apply_patch(entry, arch, version, force, patcher, list_patches, dl_result, root=True)
-    except MountUnsupportedError as exc:
-        raise RootUnsupportedError(str(exc)) from exc
-    try:
-        out_zip = BUILD_DIR / f"{_output_base(entry, arch, version, 'root')}.zip"
-        return build_module(patched_apk, dl_result.path, out_zip, pkg_name=pkg_name, version=version, app_name=entry.app_name, brand=entry.brand)
-    finally:
-        patched_apk.unlink(missing_ok=True)
+    out_zip = BUILD_DIR / f"{_output_base(entry, arch, version, 'root')}.zip"
+
+    apkm: Path | None = None
+    if entry.root_stock == "split":
+        try:
+            apkm = _download_stock_splits(entry, version, arch, pkg_name, scrapers, version_code)
+        except BuilderError as exc:
+            wpr(f"'{entry.table}': {exc}. Building the root module with the full stock APK instead")
+
+    if apkm is None:
+        try:
+            patched_apk = _apply_patch(entry, arch, version, force, patcher, list_patches, dl_result, root=True)
+        except MountUnsupportedError as exc:
+            raise RootUnsupportedError(str(exc)) from exc
+        try:
+            return build_module(patched_apk, out_zip, stock_apk=dl_result.path, arch=arch, pkg_name=pkg_name, version=version, app_name=entry.app_name, brand=entry.brand)
+        finally:
+            patched_apk.unlink(missing_ok=True)
+
+    # root-stock = "split": original Google-signed splits for this CPU type + patched APK without native libraries
+    with tempfile.TemporaryDirectory(dir=TEMP_DIR) as tmp:
+        tmp_dir = Path(tmp)
+        splits_dir = tmp_dir / "stock"
+        splits_dir.mkdir()
+        splits = _extract_stock_splits(apkm, arch, splits_dir)
+        # Every split goes onto the phone as it is, so every one must carry the app developer's signature
+        for split in splits:
+            _verify_sig(DownloadResult(path=split), pkg_name, patcher, f"{entry.table} ({split.name})", entry.skip_sigcheck, strict_sigcheck)
+        pr(f"Stock splits for '{entry.table}' ({arch}): {', '.join(sorted(p.name for p in splits))}")
+
+        no_libs = _without_native_libs(dl_result.path, tmp_dir / f"{pkg_name}-nolibs.apk")
+        try:
+            patched_apk = _apply_patch(entry, arch, version, force, patcher, list_patches, DownloadResult(path=no_libs), root=True)
+        except MountUnsupportedError as exc:
+            raise RootUnsupportedError(str(exc)) from exc
+        try:
+            return build_module(patched_apk, out_zip, stock_splits=splits, arch=arch, pkg_name=pkg_name, version=version, app_name=entry.app_name, brand=entry.brand)
+        finally:
+            patched_apk.unlink(missing_ok=True)
 
 def _file_info(path: Path) -> str:
     """Size and SHA-256 for the release notes, so a download can be checked before installing or flashing."""
@@ -256,13 +339,13 @@ def _build_single(entry: AppEntry, arch: str, label: str, net: NetworkManager, p
 
     if "root" in entry.variants:
         try:
-            zip_output = _build_root_module(entry, arch, version, force, patcher, list_patches, dl_result, pkg_name)
+            zip_output = _build_root_module(entry, arch, version, force, patcher, list_patches, dl_result, pkg_name, scrapers, vcode, strict_sigcheck)
             pr(f"Built {label} root module: '{zip_output}'")
             lines.append(f"- 🟢 » {label} (root module): {_release_link(zip_output.name, version)}{_file_info(zip_output)}")
         except RootUnsupportedError as exc:
             wpr(f"Not building '{label}' root module: {exc}")
             lines.append(f"{SKIPPED_PREFIX} {label} (root module): not supported, {exc}")
-        except (PatcherError, OSError, ValueError) as exc:
+        except (PatcherError, OSError, ValueError, zipfile.BadZipFile, BuilderError, ScraperError, NetworkError, SignatureError) as exc:
             if not is_interrupted():
                 epr(f"Building '{label}' root module failed! {exc}")
     return lines

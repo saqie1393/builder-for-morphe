@@ -50,7 +50,7 @@ class APKMirrorScraper(BaseScraper):
             versions.append(v)
         return AppMetadata(pkg_name=m.group(1), versions=versions)
 
-    def download(self, url: str, version: str, dest: Path, arch: str, dpi: str, version_code: str | None = None) -> DownloadResult:
+    def download(self, url: str, version: str, dest: Path, arch: str, dpi: str, version_code: str | None = None, bundle_only: bool = False) -> DownloadResult:
         clean_ver = version.split("-")[0]
         release_url = self._release_urls.get(version) or self._release_urls.get(clean_ver)
         if release_url is None:
@@ -81,11 +81,13 @@ class APKMirrorScraper(BaseScraper):
         is_bundle = False
         soup_release = parse_html(release_html)
         if soup_release.select_one("div.table-row.headerFont:last-child"):
-            dl_url = self._pick_variant(soup_release, dpi, arch, version_code=version_code, version=version)
+            dl_url = self._pick_variant(soup_release, dpi, arch, version_code=version_code, version=version, bundle_only=bundle_only)
             if dl_url is None:
                 raise APKMirrorError("No matching variant found")
             release_html = self.net.get(dl_url[0])
             is_bundle = dl_url[1] == "BUNDLE"
+        elif bundle_only:
+            raise APKMirrorError("This version has only one file, not a split bundle")
 
         soup_dl = parse_html(release_html)
         btn = soup_dl.select_one("a.btn")
@@ -101,13 +103,19 @@ class APKMirrorScraper(BaseScraper):
         self.net.download(final_url, out_path)
         return DownloadResult(path=out_path, is_bundle=is_bundle)
 
-    def _pick_variant(self, soup: BeautifulSoup, dpi: str, arch: str, version_code: str | None = None, version: str = "") -> tuple[str, str] | None:
+    def _pick_variant(self, soup: BeautifulSoup, dpi: str, arch: str, version_code: str | None = None, version: str = "", bundle_only: bool = False) -> tuple[str, str] | None:
         apparch: set[str] = set(_DEFAULT_ARCH)
         if arch != "all":
             apparch.add(arch)
 
+        def arch_ok(arch_text: str, b_type: str) -> bool:
+            if arch_text in apparch:
+                return True
+            # A bundle holds one split per ABI ("arm64-v8a + armeabi-v7a + x86 + x86_64"): any bundle with the wanted ABI will do
+            return bundle_only and b_type == "BUNDLE" and (arch == "all" or arch in {a.strip() for a in arch_text.split("+")})
+
         rows = soup.select("div.table-row.headerFont")
-        for bundle_type in ("APK", "BUNDLE"):
+        for bundle_type in (("BUNDLE",) if bundle_only else ("APK", "BUNDLE")):
             for row in reversed(rows):
                 cells = row.select("div.table-cell")
                 if len(cells) < 4:
@@ -142,6 +150,6 @@ class APKMirrorScraper(BaseScraper):
                 arch_text = cells[1].get_text(strip=True)
                 dpi_text = cells[3].get_text(strip=True)
                 dpi_ok = not dpi_text or re.match(r"\d+-640dpi", dpi_text) or dpi_text in {"nodpi", "anydpi"} or (dpi and dpi_text == dpi)
-                if b_type == bundle_type and arch_text in apparch and dpi_ok:
+                if b_type == bundle_type and arch_ok(arch_text, b_type) and dpi_ok:
                     return urljoin("https://www.apkmirror.com", str(link["href"])), bundle_type
         return None
