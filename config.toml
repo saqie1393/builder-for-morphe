@@ -43,13 +43,18 @@ build-mode = "apk"
 
 
 [YouTube-anddea.patches]               
-# "dev" = newest anddea release (currently v5.x on Reseam). 'trust' pins anddea's Reseam signing key
-# (from the release's patches.json and the bundle's manifest.pubkey); a bundle signed by any other key is refused.
-"github:anddea/revanced-patches" = { version = "dev", exclude = ["Visual preferences icons for YouTube"], trust = "db2e5a51daef4effaae1e8bf487aa7483e56f706f2428f123174f0dea663241e" }
+# Pinned to anddea v5.0.0-dev.1 (Reseam). Use version = "dev" to follow every new anddea release instead.
+# 'trust' pins anddea's Reseam signing key (from the release's patches.json and the bundle's
+# manifest.pubkey); a bundle signed by any other key is refused.
+"github:anddea/revanced-patches" = { version = "v5.0.0-dev.1", exclude = ["Visual preferences icons for YouTube"], trust = "db2e5a51daef4effaae1e8bf487aa7483e56f706f2428f123174f0dea663241e" }
 
-# YouTube root module (Magisk / KernelSU / APatch): anddea v4.4.0-dev.9, the last Morphe-based release.
-# Its settings patch was written for root installs (it reuses an existing activity instead of adding one),
-# and the builder turns GmsCore support off so the module keeps the original package name.
+# YouTube root module (Magisk / KernelSU / APatch) on anddea v5.0.0-dev.1 (Reseam).
+# NOTE: with v5.0.0-dev.1 this builds nothing. The v5 settings patch edits AndroidManifest.xml, which a
+# root (mount) build can't apply, and every other patch depends on it (CI: applied=0 skipped=110), so the
+# builder reports "not supported" instead of releasing an unpatched module. It will work automatically
+# once an anddea release makes the settings patch mount-compatible (change the version below).
+# The last anddea release that gives a working YouTube root module is v4.4.0-dev.9 (Morphe):
+#   "github:anddea/revanced-patches" = { version = "v4.4.0-dev.9", exclude = ["Visual preferences icons for YouTube"] }
 [YouTube-anddea-root]
 enabled = true
 app-name = "YouTube"
@@ -66,7 +71,7 @@ patcher-args = """
     """
 
 [YouTube-anddea-root.patches]
-"github:anddea/revanced-patches" = { version = "v4.4.0-dev.9", exclude = ["Visual preferences icons for YouTube"] }
+"github:anddea/revanced-patches" = { version = "v5.0.0-dev.1", exclude = ["Visual preferences icons for YouTube"], trust = "db2e5a51daef4effaae1e8bf487aa7483e56f706f2428f123174f0dea663241e" }
 
 # Same app on the last Morphe-based anddea release (v4.4.0-dev.9), kept so old versions can still be built.
 # Enable it (and/or disable YouTube-anddea) to build with the Morphe patcher.
