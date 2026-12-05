@@ -260,7 +260,12 @@ def _build_root_module(entry: AppEntry, arch: str, version: str, force: bool, pa
     if entry.root_stock == "split":
         try:
             apkm = _download_stock_splits(entry, version, arch, pkg_name, scrapers, version_code)
-        except BuilderError as exc:
+            # Some bundles (e.g. YT Music, published per CPU type) keep the native libraries in base.apk
+            with zipfile.ZipFile(apkm) as zf:
+                if abi_split_name(arch) not in zf.NameToInfo:
+                    apkm = None
+                    raise BuilderError(f"its split bundle has no {abi_split_name(arch)} (the native libraries are in base.apk)")
+        except (BuilderError, zipfile.BadZipFile) as exc:
             wpr(f"'{entry.table}': {exc}. Building the root module with the full stock APK instead")
 
     if apkm is None:
