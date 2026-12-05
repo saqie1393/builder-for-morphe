@@ -32,6 +32,9 @@ exit 0
 # Shared helpers, prepended to every script below.
 _COMMON = """PKG_NAME=__PKG__
 PKG_VER='__VER__'
+# full = the app must be installed from one full APK; split = from split APKs (native libraries in the ABI split)
+STOCK_MODE=__MODE__
+ABI_SPLIT=__ABI_SPLIT__
 
 get_base_path() {
   pm path "$PKG_NAME" 2>/dev/null | grep -m1 'base\\.apk' | sed 's/^package://'
@@ -40,6 +43,21 @@ get_base_path() {
 # Number of APKs the app is installed from: more than 1 = split install (Play Store)
 count_apks() {
   pm path "$PKG_NAME" 2>/dev/null | grep -c '^package:'
+}
+
+# The installed app has the split with the native libraries for this module's CPU type
+has_abi_split() {
+  [ -z "$ABI_SPLIT" ] && return 0
+  pm path "$PKG_NAME" 2>/dev/null | grep -q "/$ABI_SPLIT\\$"
+}
+
+# Whether the patched APK can be mounted over the installed app as it is now
+install_ok() {
+  if [ "$STOCK_MODE" = split ]; then
+    [ "$(count_apks)" -gt 1 ] && has_abi_split
+  else
+    [ "$(count_apks)" -eq 1 ]
+  fi
 }
 
 get_installed_ver() {
@@ -62,39 +80,84 @@ unmount_all
 INS_VER=$(get_installed_ver)
 APK_COUNT=$(count_apks)
 
-# The patched APK is a full APK: it can only replace the app when the app is installed from
-# one full APK too. A Play Store install is split (base + config APKs), so it is replaced by
-# the stock full APK this module carries (same developer signature, data is kept).
-if [ "$INS_VER" != "$PKG_VER" ] || [ "${APK_COUNT:-0}" -gt 1 ]; then
-  if [ -f "$MODPATH/stock.apk" ]; then
-    ui_print "- Installed: ${INS_VER:-none} (${APK_COUNT:-0} APK files), installing stock $PKG_VER (1 full APK)"
-    TMP_APK=/data/local/tmp/morphe-stock-$$.apk
-    cp -f "$MODPATH/stock.apk" "$TMP_APK"
-    chmod 644 "$TMP_APK"
-    if ! OUT=$(pm install -r -d -g --user 0 "$TMP_APK" 2>&1); then
-      if ! OUT=$(pm install -r -d "$TMP_APK" 2>&1); then
-        rm -f "$TMP_APK"
-        ui_print "! $OUT"
-        abort "! Could not install stock $PKG_NAME $PKG_VER. Uninstall updates of the app and flash again."
-      fi
+# Installs the original app this module carries (same developer signature as the installed app: data is kept).
+#  full:  one full stock APK (stock.apk). A Play Store split install is replaced by it.
+#  split: the original Google-signed split APKs for this CPU type (stock/*.apk), installed in one session.
+#         The patched APK has no native libraries: the app loads them from the installed CPU split.
+install_stock() {
+  TMP_DIR=/data/local/tmp/morphe-stock-$$
+  rm -rf "$TMP_DIR"
+  mkdir -p "$TMP_DIR"
+  if [ "$STOCK_MODE" = split ]; then
+    cp -f "$MODPATH"/stock/*.apk "$TMP_DIR"/ || return 1
+  else
+    cp -f "$MODPATH/stock.apk" "$TMP_DIR/base.apk" || return 1
+  fi
+  chmod 755 "$TMP_DIR"
+  chmod 644 "$TMP_DIR"/*.apk
+  for FLAGS in "-r -d -g -i com.android.vending" "-r -d"; do
+    # shellcheck disable=SC2086
+    if ! SES=$(pm install-create --user 0 $FLAGS 2>&1); then
+      OUT="$SES"
+      continue
     fi
-    rm -f "$TMP_APK"
+    SES=${SES#*[}
+    SES=${SES%]*}
+    WRITE_OK=true
+    for APK in "$TMP_DIR"/*.apk; do
+      if ! OUT=$(pm install-write -S "$(stat -c %s "$APK")" "$SES" "$(basename "$APK")" "$APK" 2>&1); then
+        WRITE_OK=false
+        break
+      fi
+    done
+    if [ "$WRITE_OK" = true ] && OUT=$(pm install-commit "$SES" 2>&1); then
+      rm -rf "$TMP_DIR"
+      return 0
+    fi
+    pm install-abandon "$SES" >/dev/null 2>&1
+  done
+  rm -rf "$TMP_DIR"
+  return 1
+}
+
+if [ "$INS_VER" != "$PKG_VER" ] || ! install_ok; then
+  if [ -f "$MODPATH/stock.apk" ] || [ -f "$MODPATH/stock/base.apk" ]; then
+    ui_print "- Installed: ${INS_VER:-none} (${APK_COUNT:-0} APK files), installing stock $PKG_VER ($STOCK_MODE)"
+    if ! install_stock; then
+      ui_print "! $OUT"
+      abort "! Could not install stock $PKG_NAME $PKG_VER. Uninstall updates of the app and flash again."
+    fi
     INS_VER=$(get_installed_ver)
   else
     abort "! $PKG_NAME $PKG_VER must be installed first (found: ${INS_VER:-not installed})"
   fi
 fi
-rm -f "$MODPATH/stock.apk"
 
 if [ "$INS_VER" != "$PKG_VER" ]; then
   abort "! Version mismatch after install (installed: ${INS_VER:-none}, needed: $PKG_VER)"
 fi
-if [ "$(count_apks)" -gt 1 ]; then
-  abort "! $PKG_NAME is still a split install, the patched APK can't be mounted over it"
+if ! install_ok; then
+  if [ "$STOCK_MODE" = split ]; then
+    abort "! $PKG_NAME is not installed from the split APKs for this CPU type ($ABI_SPLIT), the patched APK can't be mounted"
+  else
+    abort "! $PKG_NAME is still a split install, the patched APK can't be mounted over it"
+  fi
 fi
 
 BASEPATH=$(get_base_path)
 [ -z "$BASEPATH" ] && abort "! Could not find install path of $PKG_NAME"
+
+# Split mode: also put the native libraries in the app's lib folder, in case the ROM looks for them there
+if [ "$STOCK_MODE" = split ] && [ -f "$MODPATH/stock/$ABI_SPLIT" ]; then
+  LIBDIR="${BASEPATH%/*}/lib/__LIBDIR__"
+  if [ -z "$(ls -A "$LIBDIR" 2>/dev/null)" ]; then
+    mkdir -p "$LIBDIR"
+    if unzip -o -j "$MODPATH/stock/$ABI_SPLIT" "lib/__ABI__/*" -d "$LIBDIR" >/dev/null 2>&1; then
+      set_perm_recursive "${BASEPATH%/*}/lib" 1000 1000 755 755 u:object_r:apk_data_file:s0
+    fi
+  fi
+fi
+rm -rf "$MODPATH/stock" "$MODPATH/stock.apk"
 
 set_perm "$MODPATH/base.apk" 1000 1000 644 u:object_r:apk_data_file:s0
 ui_print "- Mounting patched APK over $BASEPATH"
@@ -132,8 +195,12 @@ if [ "$INS_VER" != "$PKG_VER" ]; then
   set_desc "❌ Not mounted: installed $PKG_NAME is $INS_VER, module needs $PKG_VER. Flash the module again"
   exit 0
 fi
-if [ "$(count_apks)" -gt 1 ]; then
-  set_desc "❌ Not mounted: $PKG_NAME was reinstalled as a split app (Play Store?). Flash the module again"
+if ! install_ok; then
+  if [ "$STOCK_MODE" = split ]; then
+    set_desc "❌ Not mounted: $PKG_NAME was reinstalled without its $ABI_SPLIT split. Flash the module again"
+  else
+    set_desc "❌ Not mounted: $PKG_NAME was reinstalled as a split app (Play Store?). Flash the module again"
+  fi
   exit 0
 fi
 
@@ -154,20 +221,42 @@ am force-stop "$PKG_NAME"
 """
 
 
-def _render(template: str, pkg_name: str, version: str) -> str:
-    common = _COMMON.replace("__PKG__", pkg_name).replace("__VER__", version.replace("'", ""))
-    return template.replace("__COMMON__", common)
+# Android's name for the native library folder of each CPU type (/data/app/.../lib/<name>)
+_LIB_DIRS = {"arm64-v8a": "arm64", "armeabi-v7a": "arm", "x86": "x86", "x86_64": "x86_64"}
+
+def abi_split_name(arch: str) -> str:
+    """File name of the split APK that holds the native libraries of one CPU type, e.g. split_config.arm64_v8a.apk."""
+    return f"split_config.{arch.replace('-', '_')}.apk"
+
+def _render(template: str, pkg_name: str, version: str, stock_mode: str = "full", arch: str = "") -> str:
+    abi_split = abi_split_name(arch) if stock_mode == "split" else ""
+    common = (_COMMON.replace("__PKG__", pkg_name).replace("__VER__", version.replace("'", ""))
+              .replace("__MODE__", stock_mode).replace("__ABI_SPLIT__", abi_split))
+    return (template.replace("__COMMON__", common)
+            .replace("__LIBDIR__", _LIB_DIRS.get(arch, arch)).replace("__ABI__", arch))
 
 def module_id(pkg_name: str) -> str:
     # One module id per package: flashing another brand's module for the same app replaces the old one,
     # since only one patched APK can be mounted over the stock app at a time.
     return "morphe_" + re.sub(r"[^a-zA-Z0-9_]", "_", pkg_name)
 
-def build_module(patched_apk: Path, stock_apk: Path, out_zip: Path, *, pkg_name: str, version: str, app_name: str, brand: str) -> Path:
+def build_module(patched_apk: Path, out_zip: Path, *, stock_apk: Path | None = None, stock_splits: list[Path] | None = None,
+                 arch: str = "", pkg_name: str, version: str, app_name: str, brand: str) -> Path:
+    """
+    Root module zip. The original app goes in as either one full APK (stock_apk) or as the original
+    split APKs of one CPU type (stock_splits, which must hold base.apk and the CPU split for arch).
+    """
     if not re.fullmatch(r"[a-zA-Z0-9._]+", pkg_name):
         raise ValueError(f"Invalid package name {pkg_name!r}")
-    if stock_apk.suffix != ".apk":
+    if (stock_apk is None) == (stock_splits is None):
+        raise ValueError("Give either a full stock APK or the stock split APKs")
+    if stock_apk is not None and stock_apk.suffix != ".apk":
         raise ValueError(f"Root modules need a full stock APK, got '{stock_apk.name}'")
+    if stock_splits is not None:
+        names = {p.name for p in stock_splits}
+        if "base.apk" not in names or abi_split_name(arch) not in names:
+            raise ValueError(f"The stock splits need base.apk and {abi_split_name(arch)}, got: {', '.join(sorted(names))}")
+    stock_mode = "split" if stock_splits is not None else "full"
 
     version_code = int(datetime.now(UTC).strftime("%Y%m%d%H"))
     author = (os.getenv("GITHUB_REPOSITORY") or "builder-for-morphe").split("/")[0]
@@ -183,21 +272,28 @@ def build_module(patched_apk: Path, stock_apk: Path, out_zip: Path, *, pkg_name:
 
     tmp_zip = out_zip.with_name(f"tmp.{out_zip.name}")
     tmp_zip.unlink(missing_ok=True)
-    with zipfile.ZipFile(tmp_zip, "w") as zf:
+    # Everything is deflated: APKs keep native libraries and resources uncompressed, so this saves a lot
+    with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         def add_text(name: str, text: str, mode: int = 0o644) -> None:
             info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = (0o100000 | mode) << 16
             zf.writestr(info, text.replace("\r\n", "\n"))
 
+        def render(template: str) -> str:
+            return _render(template, pkg_name, version, stock_mode, arch)
+
         add_text("META-INF/com/google/android/update-binary", _UPDATE_BINARY, 0o755)
         add_text("META-INF/com/google/android/updater-script", "#MAGISK\n")
         add_text("module.prop", prop)
-        add_text("customize.sh", _render(_CUSTOMIZE, pkg_name, version), 0o755)
-        add_text("service.sh", _render(_SERVICE, pkg_name, version), 0o755)
-        add_text("uninstall.sh", _render(_UNINSTALL, pkg_name, version), 0o755)
-        # APKs are already compressed: store them as-is
-        zf.write(patched_apk, "base.apk", compress_type=zipfile.ZIP_STORED)
-        zf.write(stock_apk, "stock.apk", compress_type=zipfile.ZIP_STORED)
+        add_text("customize.sh", render(_CUSTOMIZE), 0o755)
+        add_text("service.sh", render(_SERVICE), 0o755)
+        add_text("uninstall.sh", render(_UNINSTALL), 0o755)
+        zf.write(patched_apk, "base.apk")
+        if stock_apk is not None:
+            zf.write(stock_apk, "stock.apk")
+        else:
+            for split in sorted(stock_splits or []):
+                zf.write(split, f"stock/{split.name}")
     tmp_zip.replace(out_zip)
     return out_zip

@@ -51,5 +51,5 @@ class BaseScraper(ABC):
         pass
 
     @abstractmethod
-    def download(self, url: str, version: str, dest: Path, arch: str, dpi: str, version_code: str | None = None) -> DownloadResult:
-        pass
+    def download(self, url: str, version: str, dest: Path, arch: str, dpi: str, version_code: str | None = None, bundle_only: bool = False) -> DownloadResult:
+        """bundle_only: download the split bundle (.apkm) of this version, never a full APK."""

@@ -12,54 +12,59 @@ build-mode = "both"
 # reseam-cli-version = "latest"   # Reseam CLI release from github:reseam/reseam ("latest" or a tag like "v1.4.0")
 
 # ==========================================
-# YOUTUBE - anddea patches (ReVanced Extended)
+# YOUTUBE / YT MUSIC - ReVanced Extended (RVX) patches, lavinhoque33 fork of anddea
 # ==========================================
-# anddea v4.x ships Morphe '.mpp' bundles, v5.0.0+ ships Reseam '.reseam' bundles.
-# With patcher = "auto" (default) the builder uses the right patcher for whatever release it gets,
-# so new anddea releases need no config change. patcher-args are written Morphe-style
-# (-e 'Patch' -Okey=value) and are translated to Reseam flags automatically.
-[YouTube-anddea]                          
+# https://github.com/lavinhoque33/revanced-patches publishes Morphe '.mpp' bundles (v1.x), so these apps
+# are patched with Morphe. The fork keeps the RVX patches root-mount compatible (its settings patch
+# reuses an existing activity, and patches don't add services or activities to the manifest), so the
+# root module gets the full patch set. Morphe turns GmsCore support off for root builds automatically.
+# version = "latest" follows the fork's stable releases; "dev" would also take its pre-releases.
+[YouTube-anddea]
 enabled = true
 app-name = "YouTube"
 brand = "ReVanced-Extended"
-arch = "all"
+arch = "arm64-v8a"   # only arm64 phones are needed: smaller APKs and modules
+# Root module carries the original Google-signed arm64 split APKs and a patched APK without native
+# libraries (YouTube loads them from the installed arm64 split): about 140 MB instead of 330 MB
+root-stock = "split"
 version = "auto"
 # uptodown-dlurl is not supported by this builder (only apkmirror-dlurl / github-dlurl)
 apkmirror-dlurl = "https://www.apkmirror.com/apk/google-inc/youtube/"
-# Patch names/options match anddea patches 4.4.0-dev.9 and 5.0.0-dev.1:
-#  - 'MaterialYou' and 'Custom header for YouTube' no longer exist (header is now part of 'Custom branding for YouTube' customIcon folders)
-#  - 'Custom branding icon for YouTube' was renamed to 'Custom branding for YouTube' (no splash options anymore)
-#  - Theme option is now darkThemeColor; insertPosition only exists for YouTube Music
+# 'Settings for YouTube' has no rvxSettingsLabel option in the fork (anddea had one), so it is enabled
+# without it. Every other patch and option below exists in the fork's v1.59.0.
 patcher-args = """
     -e 'Return YouTube Username' \
     -e 'Custom branding for YouTube' -OappIcon='mmt_turquoise' \
     -e 'Theme' -OdarkThemeColor='#FF000000' \
-    -e 'Settings for YouTube' -OrvxSettingsLabel='ReVanced Extended'
+    -e 'Settings for YouTube'
     """
-# Non-root only: in anddea v5 the YouTube settings patch edits AndroidManifest.xml, which a Reseam mount
-# (root) build can't apply, and every other patch depends on it, so a v5 root module would contain no
-# patches (verified in CI: applied=0 skipped=110). The YouTube root module is built by [YouTube-anddea-root].
-build-mode = "apk"
 
+[YouTube-anddea.patches]
+"github:lavinhoque33/revanced-patches" = { version = "latest", exclude = ["Visual preferences icons for YouTube"] }
 
-[YouTube-anddea.patches]               
-# Pinned to anddea v5.0.0-dev.1 (Reseam). Use version = "dev" to follow every new anddea release instead.
-# 'trust' pins anddea's Reseam signing key (from the release's patches.json and the bundle's
-# manifest.pubkey); a bundle signed by any other key is refused.
-"github:anddea/revanced-patches" = { version = "v5.0.0-dev.1", exclude = ["Visual preferences icons for YouTube"], trust = "db2e5a51daef4effaae1e8bf487aa7483e56f706f2428f123174f0dea663241e" }
-
-# YouTube root module (Magisk / KernelSU / APatch) on anddea v5.0.0-dev.1 (Reseam).
-# NOTE: with v5.0.0-dev.1 this builds nothing. The v5 settings patch edits AndroidManifest.xml, which a
-# root (mount) build can't apply, and every other patch depends on it (CI: applied=0 skipped=110), so the
-# builder reports "not supported" instead of releasing an unpatched module. It will work automatically
-# once an anddea release makes the settings patch mount-compatible (change the version below).
-# The last anddea release that gives a working YouTube root module is v4.4.0-dev.9 (Morphe):
-#   "github:anddea/revanced-patches" = { version = "v4.4.0-dev.9", exclude = ["Visual preferences icons for YouTube"] }
-[YouTube-anddea-root]
+[YT-Music-anddea]
 enabled = true
+app-name = "YT Music"
+brand = "ReVanced-Extended"
+apkmirror-dlurl = "https://www.apkmirror.com/apk/google-inc/youtube-music"
+arch = "arm64-v8a"
+# Split root module when APKMirror's bundle has an arm64 split; YT Music's keeps the libraries in base.apk,
+# so it falls back to the full arm64 APK (still smaller now: modules are compressed)
+root-stock = "split"
+
+[YT-Music-anddea.patches]
+"github:lavinhoque33/revanced-patches" = { version = "latest" }
+
+# --- Original anddea patches, kept for switching back (disable the two apps above when enabling these) ---
+# anddea v5+ ships Reseam '.reseam' bundles (patched with Reseam, picked automatically). Its YouTube
+# settings patch edits AndroidManifest.xml, so a v5 YouTube root module would contain no patches
+# (CI: applied=0 skipped=110) and is reported as not supported; build-mode = "apk" for that reason.
+# YT Music root works on v5 (applied=42, only GmsCore, branding and PoToken left out).
+[YouTube-anddea-v5]
+enabled = false
 app-name = "YouTube"
 brand = "ReVanced-Extended"
-build-mode = "module"
+build-mode = "apk"
 arch = "all"
 version = "auto"
 apkmirror-dlurl = "https://www.apkmirror.com/apk/google-inc/youtube/"
@@ -70,11 +75,21 @@ patcher-args = """
     -e 'Settings for YouTube' -OrvxSettingsLabel='ReVanced Extended'
     """
 
-[YouTube-anddea-root.patches]
+[YouTube-anddea-v5.patches]
+# 'trust' pins anddea's Reseam signing key; a bundle signed by any other key is refused.
 "github:anddea/revanced-patches" = { version = "v5.0.0-dev.1", exclude = ["Visual preferences icons for YouTube"], trust = "db2e5a51daef4effaae1e8bf487aa7483e56f706f2428f123174f0dea663241e" }
 
-# Same app on the last Morphe-based anddea release (v4.4.0-dev.9), kept so old versions can still be built.
-# Enable it (and/or disable YouTube-anddea) to build with the Morphe patcher.
+[YT-Music-anddea-v5]
+enabled = false
+app-name = "YT Music"
+brand = "ReVanced-Extended"
+apkmirror-dlurl = "https://www.apkmirror.com/apk/google-inc/youtube-music"
+arch = "both"
+
+[YT-Music-anddea-v5.patches]
+"github:anddea/revanced-patches" = { version = "dev", trust = "db2e5a51daef4effaae1e8bf487aa7483e56f706f2428f123174f0dea663241e" }
+
+# anddea v4.4.0-dev.9, the last Morphe-based anddea release (also gives a working YouTube root module).
 [YouTube-anddea-legacy]
 enabled = false
 app-name = "YouTube"
@@ -91,20 +106,6 @@ patcher-args = """
 
 [YouTube-anddea-legacy.patches]
 "github:anddea/revanced-patches" = { version = "v4.4.0-dev.9", exclude = ["Visual preferences icons for YouTube"] }
-
-# YouTube Music with anddea patches (Reseam for v5+, Morphe for v4.x)
-# Patch selection: anddea's recommended patches. Root and non-root both use Reseam (anddea v5): the root
-# module leaves out only GmsCore support, custom branding and the PoToken provider, which edit
-# AndroidManifest.xml (verified in CI: applied=42 unmountable=3).
-[YT-Music-anddea]
-enabled = true
-app-name = "YT Music"
-brand = "ReVanced-Extended"
-apkmirror-dlurl = "https://www.apkmirror.com/apk/google-inc/youtube-music"
-arch = "both"
-
-[YT-Music-anddea.patches]
-"github:anddea/revanced-patches" = { version = "dev", trust = "db2e5a51daef4effaae1e8bf487aa7483e56f706f2428f123174f0dea663241e" }
 
 
 [YouTube]
@@ -170,6 +171,7 @@ brand = "piko"
 # X 12.45.1-prod.01+. The old pin 12.11.0-release.0 fits neither (piko refuses it: "Version 12.11.0 is a NewX").
 # "auto" takes the version piko supports, and Morphe applies only the patches made for it.
 version = "auto"
+arch = "arm64-v8a"
 apkmirror-dlurl = "https://www.apkmirror.com/apk/x-corp/twitter"
 
 [X-Twitter.patches]

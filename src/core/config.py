@@ -32,10 +32,13 @@ VALID_BUILD_MODES: frozenset[str] = frozenset({"apk", "module", "both"})
 VARIANTS: tuple[str, ...] = ("nonroot", "root")
 _VARIANTS_BY_MODE: dict[str, tuple[str, ...]] = {"apk": ("nonroot",), "module": ("root",), "both": ("nonroot", "root")}
 VALID_PATCHERS: frozenset[str] = frozenset({"auto", "morphe", "reseam"})
+# How a root module carries the original app: "full" = one full stock APK (patched APK keeps its native libraries),
+# "split" = the original Google-signed split APKs for one CPU type (patched APK without native libraries: smaller module)
+VALID_ROOT_STOCK: frozenset[str] = frozenset({"full", "split"})
 _KNOWN_APP_KEYS: frozenset[str] = frozenset({
     "app-name", "brand", "arch", "dpi", "version", "patcher-args", "patches", "exclusive-patches",
     "cli-source", "cli-version", "skip-sigcheck", "enabled", "changelog-keywords", "build-mode",
-    "patcher", "reseam-cli-source", "reseam-cli-version", "root-patcher-args",
+    "patcher", "reseam-cli-source", "reseam-cli-version", "root-patcher-args", "root-stock",
     *(f"{src}-dlurl" for src in SOURCES),
 })
 
@@ -81,6 +84,7 @@ class AppEntry:
     reseam_cli_version: str = "latest"
     # patcher-args for the root (module) variant; None = same as patcher_args
     root_patcher_args: list[str] | None = None
+    root_stock: str = "full"
 
     @property
     def variants(self) -> tuple[str, ...]:
@@ -91,6 +95,14 @@ def variant_build_mode(variant: str) -> str:
     if variant not in VARIANTS:
         raise ValueError(f"Unknown variant '{variant}'. Valid: {', '.join(VARIANTS)}")
     return "apk" if variant == "nonroot" else "module"
+
+def _parse_root_stock(value: object, table_name: str, arch: str) -> str:
+    v = str(value).strip().lower()
+    if v not in VALID_ROOT_STOCK:
+        raise ValueError(f"Invalid root-stock '{value}' in '{table_name}'. Valid: {', '.join(sorted(VALID_ROOT_STOCK))}")
+    if v == "split" and arch == "all":
+        raise ValueError(f"root-stock = \"split\" in '{table_name}' needs one CPU type in 'arch' (e.g. \"arm64-v8a\"), not \"all\"")
+    return v
 
 def load_toml(path: Path) -> dict[str, object]:
     with path.open("rb") as fp:
@@ -197,5 +209,6 @@ def parse_app_entries(data: dict[str, object], main: Config) -> list[AppEntry]:
             reseam_cli_source=str(t.get("reseam-cli-source", main.reseam_cli_source)),
             reseam_cli_version=str(t.get("reseam-cli-version", main.reseam_cli_version)),
             root_patcher_args=shlex.split(str(t["root-patcher-args"])) if "root-patcher-args" in t else None,
+            root_stock=_parse_root_stock(t.get("root-stock", "full"), table_name, arch),
         ))
     return entries

@@ -55,7 +55,9 @@ class GitHubScraper(BaseScraper):
             seen[_ARCH_SUFFIX.sub("", name.removeprefix(prefix))] = None
         return AppMetadata(pkg_name=pkg_name, versions=list(seen) or [tag])
 
-    def download(self, url: str, version: str, dest: Path, arch: str, dpi: str, version_code: str | None = None) -> DownloadResult:
+    def download(self, url: str, version: str, dest: Path, arch: str, dpi: str, version_code: str | None = None, bundle_only: bool = False) -> DownloadResult:
+        if bundle_only:
+            raise ScraperError("Split bundles (.apkm) are only downloaded from APKMirror")
         if not self._assets:
             self.fetch_metadata(url)
 
