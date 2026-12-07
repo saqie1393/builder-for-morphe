@@ -190,6 +190,44 @@ patcher-args = "-e 'Theme' -Oamoled=true"
 [Instagram.patches]
 "github:crimera/piko" = { version = "dev" }
 
+# ==========================================
+# GBOARD (jasonwu1994/Gboard-patches, Morphe .mpp)
+# ==========================================
+# https://github.com/jasonwu1994/Gboard-patches - 48 patches for Gboard 18.5.4.993608717-release-arm64-v8a.
+# Non-root: 'Package Rename' (on by default) installs it next to the official Gboard
+# (dev.jason.com.google.android.inputmethod.latin). Root: the module is mounted over the installed Gboard,
+# so the package name must stay the same and 'Package Rename' is turned off there.
+[Gboard]
+enabled = true
+app-name = "Gboard"
+brand = "gboard-patches"
+version = "auto"
+arch = "arm64-v8a"
+apkmirror-dlurl = "https://www.apkmirror.com/apk/google-inc/gboard/"
+root-patcher-args = "-d 'Package Rename'"
+
+[Gboard.patches]
+"github:jasonwu1994/Gboard-patches" = { version = "latest" }
+
+# ==========================================
+# FACEBOOK (SysAdminDoc/Hushfacebook, Morphe .mpp)
+# ==========================================
+# https://github.com/SysAdminDoc/Hushfacebook - 132 patches for Facebook 589.0.0.103.55, default selection.
+# APKMirror only has split bundles (.apkm) of Facebook: the arm64 one is labelled (120-480dpi), hence dpi.
+# The package name stays com.facebook.katana: uninstall Meta's Facebook before installing the non-root APK.
+# A root module needs a full stock APK, so the root job reports "not supported" for Facebook.
+[Facebook-Hush]
+enabled = true
+app-name = "Facebook"
+brand = "hushfacebook"
+version = "auto"
+arch = "arm64-v8a"
+dpi = "120-480dpi"
+apkmirror-dlurl = "https://www.apkmirror.com/apk/facebook-2/facebook/"
+
+[Facebook-Hush.patches]
+"github:SysAdminDoc/Hushfacebook" = { version = "latest" }
+
 [Google-Photos]
 enabled = false
 brand = "rushi"
