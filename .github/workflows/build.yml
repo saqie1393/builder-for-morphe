@@ -13,6 +13,8 @@ on:
           - revanced-extended
           - revanced-extended-legacy
           - piko
+          - gboard-patches
+          - hushfacebook
           - rushi
           - hoo-dles
           - hooman

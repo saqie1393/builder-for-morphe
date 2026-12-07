@@ -20,6 +20,7 @@ import zipfile
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from src.core.axml import AxmlError, added_components
 from src.core.config import BUILD_DIR, TEMP_DIR, AppEntry, Config
 from src.core.logger import IS_GITHUB, epr, is_interrupted, pr, wpr
 from src.core.module import abi_split_name, build_module
@@ -164,6 +165,9 @@ def _output_base(entry: AppEntry, arch: str, version: str, variant: str) -> str:
     """e.g. 'youtube-revanced-extended-nonroot-v21.39.525-all' or '...-root-v21.39.525-arm64-v8a'."""
     arch_f = arch.replace(" ", "")
     version_f = version.replace(" ", "").lstrip("v")
+    # Some versions already end in the CPU type (Gboard: 18.5.4.993608717-release-arm64-v8a): don't repeat it
+    if arch_f != "all" and version_f.endswith(f"-{arch_f}"):
+        version_f = version_f[: -len(arch_f) - 1]
     base_name = f"{entry.app_name.lower().replace(" ", "-")}-{entry.brand.lower().replace(" ", "-")}"
     return f"{base_name}-{variant}-v{version_f}-{arch_f}"
 
@@ -171,7 +175,7 @@ def _apply_patch(entry: AppEntry, arch: str, version: str, force: bool, patcher:
     auto_patches = patcher.resolve_auto_patches(list_patches)
     # Root builds can have their own patcher-args (root-patcher-args), e.g. without GmsCore options
     extra_args = entry.root_patcher_args if root and entry.root_patcher_args is not None else entry.patcher_args
-    final_args = patcher.build_patch_args(patches=entry.patches, extra_args=extra_args, arch=arch, auto_patches=auto_patches, exclusive=entry.exclusive_patches, force=force, root=root)
+    final_args = patcher.build_patch_args(patches=entry.patches, extra_args=extra_args, arch=arch, auto_patches=auto_patches, exclusive=entry.exclusive_patches, force=force, root=root, enable_auto=entry.auto_patches)
     apk_name = f"{_output_base(entry, arch, version, 'root' if root else 'nonroot')}{patcher.output_ext(dl_result.is_bundle)}"
     patched_apk = TEMP_DIR / apk_name
 
@@ -183,17 +187,17 @@ def _apply_patch(entry: AppEntry, arch: str, version: str, force: bool, patcher:
     shutil.move(patched_apk, apk_output)
     return apk_output
 
-def root_unsupported_reason(dl_result: DownloadResult) -> str | None:
+def root_unsupported_reason(dl_result: DownloadResult, patcher: PatcherCLI) -> str | None:
     """
     Why a root module can't be built from this stock download, or None if it can.
 
-    A root module bind-mounts the patched APK over the installed app's base.apk. The patched APK is
-    built from a full (non-split) stock APK: from a split bundle (.apkm) alone the module would have
-    to mount a merged APK whose resources don't match the splits of one particular phone, which a CI
-    build can't know. (root-stock = "split" still patches the full APK and only ships the splits.)
+    A root module bind-mounts one patched APK over the installed app's base.apk. From a split bundle
+    (.apkm) Morphe merges the splits into that one APK while patching, and the module installs the
+    bundle's original splits first. Reseam keeps a bundle as split APKs (.apks) when it patches one,
+    which can't be mounted, so Reseam builds of bundle-only apps stay non-root.
     """
-    if dl_result.is_bundle:
-        return "the stock app is only available as a split bundle (.apkm), and root modules need a full APK"
+    if dl_result.is_bundle and patcher.engine != "morphe":
+        return "the stock app is only available as a split bundle (.apkm), which Reseam patches into split APKs that can't be mounted"
     return None
 
 def _download_stock_splits(entry: AppEntry, version: str, arch: str, pkg_name: str, scrapers: dict[str, BaseScraper], version_code: str | None) -> Path:
@@ -217,10 +221,11 @@ def _download_stock_splits(entry: AppEntry, version: str, arch: str, pkg_name: s
         errors.append(f"{src}: not a split bundle")
     raise BuilderError(f"No split bundle (.apkm) of {version} found ({'; '.join(errors)})")
 
-def _extract_stock_splits(apkm: Path, arch: str, dest_dir: Path) -> list[Path]:
+def _extract_stock_splits(apkm: Path, arch: str, dest_dir: Path, require_abi_split: bool = True) -> list[Path]:
     """
-    The split APKs of the bundle that a phone with this CPU type installs: every split except the
-    native-library splits of other CPU types (screen-density and language splits are all kept).
+    APKM extractor: the split APKs of the bundle that a phone with this CPU type installs, i.e. every
+    split except the native-library splits of other CPU types (screen-density and language splits
+    are all kept). Bundles published per CPU type keep the libraries in base.apk and have no CPU split.
     """
     other_abis = {abi_split_name(a) for a in ("arm64-v8a", "armeabi-v7a", "x86", "x86_64") if a != arch}
     out: list[Path] = []
@@ -236,8 +241,26 @@ def _extract_stock_splits(apkm: Path, arch: str, dest_dir: Path) -> list[Path]:
     names = {p.name for p in out}
     if "base.apk" not in names:
         raise BuilderError(f"No base.apk inside {apkm.name}")
-    if abi_split_name(arch) not in names:
+    if require_abi_split and abi_split_name(arch) not in names:
         raise BuilderError(f"{apkm.name} has no {abi_split_name(arch)}: the native libraries for {arch} are not in a split")
+    return out
+
+def _bundle_for_patching(apkm: Path, splits: list[Path], abi_split: str, out: Path) -> Path:
+    """
+    The bundle Morphe patches for a root module (Morphe converts a bundle to one APK while patching):
+    the extracted splits, without the CPU split. The patched APK then has no native libraries, and
+    the app loads them from the CPU split the module installs. Without a CPU split (libraries in
+    base.apk) everything is kept, so the patched APK carries the libraries itself.
+    """
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED) as zf:
+        for split in splits:
+            if split.name != abi_split:
+                zf.write(split, split.name)
+        # Keep the bundle's own metadata (APKMirror's info.json, icon)
+        with zipfile.ZipFile(apkm) as src:
+            for info in src.infolist():
+                if "/" not in info.filename and not info.filename.endswith(".apk"):
+                    zf.writestr(info, src.read(info))
     return out
 
 def _without_native_libs(apk: Path, out: Path) -> Path:
@@ -250,14 +273,34 @@ def _without_native_libs(apk: Path, out: Path) -> Path:
                 shutil.copyfileobj(src, dst)
     return out
 
+def _warn_added_components(table: str, stock_apk: Path, patched_apk: Path) -> None:
+    """
+    Log the app components the patches add to the manifest. A root module mounts the patched APK
+    over the installed app, and Android only registers the installed app's own components, so
+    features that need the added ones don't work on root (the rest of the patches still do).
+    """
+    try:
+        added = added_components(stock_apk, patched_apk)
+    except (AxmlError, KeyError, OSError, zipfile.BadZipFile, IndexError, ValueError) as exc:
+        wpr(f"'{table}' root module: could not compare the manifests ({exc})")
+        return
+    if added:
+        kinds = sorted({a.split(" ", 1)[0] for a in added})
+        shown = ", ".join(a.split(" ", 1)[1] for a in added if not a.startswith("activity-alias"))[:600]
+        wpr(f"'{table}' root module: the patches add {len(added)} manifest component(s) ({', '.join(kinds)}) that a root mount "
+            f"can't register, so the features that use them won't work on root: {shown or 'launcher icon aliases'}")
+
 def _build_root_module(entry: AppEntry, arch: str, version: str, force: bool, patcher: PatcherCLI, list_patches: str, dl_result: DownloadResult,
                        pkg_name: str, scrapers: dict[str, BaseScraper], version_code: str | None, strict_sigcheck: bool) -> Path:
-    if reason := root_unsupported_reason(dl_result):
+    if reason := root_unsupported_reason(dl_result, patcher):
         raise RootUnsupportedError(reason)
     out_zip = BUILD_DIR / f"{_output_base(entry, arch, version, 'root')}.zip"
 
     apkm: Path | None = None
-    if entry.root_stock == "split":
+    if dl_result.is_bundle:
+        # Only a split bundle exists (e.g. Facebook, Instagram, X): always the split way
+        apkm = dl_result.path
+    elif entry.root_stock == "split":
         try:
             apkm = _download_stock_splits(entry, version, arch, pkg_name, scrapers, version_code)
             # Some bundles (e.g. YT Music, published per CPU type) keep the native libraries in base.apk
@@ -274,27 +317,37 @@ def _build_root_module(entry: AppEntry, arch: str, version: str, force: bool, pa
         except MountUnsupportedError as exc:
             raise RootUnsupportedError(str(exc)) from exc
         try:
+            _warn_added_components(entry.table, dl_result.path, patched_apk)
             return build_module(patched_apk, out_zip, stock_apk=dl_result.path, arch=arch, pkg_name=pkg_name, version=version, app_name=entry.app_name, brand=entry.brand)
         finally:
             patched_apk.unlink(missing_ok=True)
 
-    # root-stock = "split": original Google-signed splits for this CPU type + patched APK without native libraries
+    # Split way: the original signed splits for this CPU type + one patched APK mounted over base.apk
     with tempfile.TemporaryDirectory(dir=TEMP_DIR) as tmp:
         tmp_dir = Path(tmp)
         splits_dir = tmp_dir / "stock"
         splits_dir.mkdir()
-        splits = _extract_stock_splits(apkm, arch, splits_dir)
+        splits = _extract_stock_splits(apkm, arch, splits_dir, require_abi_split=not dl_result.is_bundle)
         # Every split goes onto the phone as it is, so every one must carry the app developer's signature
         for split in splits:
             _verify_sig(DownloadResult(path=split), pkg_name, patcher, f"{entry.table} ({split.name})", entry.skip_sigcheck, strict_sigcheck)
-        pr(f"Stock splits for '{entry.table}' ({arch}): {', '.join(sorted(p.name for p in splits))}")
+        names = {p.name for p in splits}
+        abi_split = abi_split_name(arch) if abi_split_name(arch) in names else ""
+        pr(f"Stock splits for '{entry.table}' ({arch}): {', '.join(sorted(names))}")
 
-        no_libs = _without_native_libs(dl_result.path, tmp_dir / f"{pkg_name}-nolibs.apk")
+        if dl_result.is_bundle:
+            # APKM -> APK: Morphe merges the bundle into one patched APK (without the CPU split's libraries)
+            patch_input = DownloadResult(path=_bundle_for_patching(apkm, splits, abi_split, tmp_dir / f"{pkg_name}-patch.apkm"), is_bundle=True)
+            if not abi_split:
+                wpr(f"'{entry.table}': the bundle has no {abi_split_name(arch)}, so the patched APK keeps the native libraries")
+        else:
+            patch_input = DownloadResult(path=_without_native_libs(dl_result.path, tmp_dir / f"{pkg_name}-nolibs.apk"))
         try:
-            patched_apk = _apply_patch(entry, arch, version, force, patcher, list_patches, DownloadResult(path=no_libs), root=True)
+            patched_apk = _apply_patch(entry, arch, version, force, patcher, list_patches, patch_input, root=True)
         except MountUnsupportedError as exc:
             raise RootUnsupportedError(str(exc)) from exc
         try:
+            _warn_added_components(entry.table, splits_dir / "base.apk", patched_apk)
             return build_module(patched_apk, out_zip, stock_splits=splits, arch=arch, pkg_name=pkg_name, version=version, app_name=entry.app_name, brand=entry.brand)
         finally:
             patched_apk.unlink(missing_ok=True)

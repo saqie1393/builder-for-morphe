@@ -244,7 +244,7 @@ class ReseamPatcher(PatcherCLI):
         # Split input (APKM) gives split output: one installable .apks file
         return ".apks" if is_bundle else ".apk"
 
-    def build_patch_args(self, patches: dict[str, PatchSpec], extra_args: list[str], arch: str, auto_patches: tuple[str, str], exclusive: bool = False, force: bool = False, root: bool = False) -> list[str]:
+    def build_patch_args(self, patches: dict[str, PatchSpec], extra_args: list[str], arch: str, auto_patches: tuple[str, str], exclusive: bool = False, force: bool = False, root: bool = False, enable_auto: bool = True) -> list[str]:
         args: list[str] = []
         seen: set[Path] = set()
         for src, spec in patches.items():

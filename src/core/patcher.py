@@ -158,11 +158,12 @@ class PatcherCLI:
                 psu_patch = patch_name
         return microg_patch, psu_patch
 
-    def build_patch_args(self, patches: dict[str, PatchSpec], extra_args: list[str], arch: str, auto_patches: tuple[str, str], exclusive: bool = False, force: bool = False, root: bool = False) -> list[str]:
+    def build_patch_args(self, patches: dict[str, PatchSpec], extra_args: list[str], arch: str, auto_patches: tuple[str, str], exclusive: bool = False, force: bool = False, root: bool = False, enable_auto: bool = True) -> list[str]:
         microg_patch, psu_patch = auto_patches
         # Root (module) builds are mounted over the stock app, so the package name must stay
         # unchanged: the GmsCore/MicroG patch (which renames the package) must be disabled.
-        active_auto = {p for p in ((psu_patch,) if root else auto_patches) if p}
+        # enable_auto=False (auto-patches = false): the patch source's own default selection decides.
+        active_auto = {p for p in ((psu_patch,) if root else auto_patches) if p} if enable_auto else set()
         blocked = {p for p in auto_patches if p}
         p_args: list[str] = ["-f"] if force else []
         for src, spec in patches.items():

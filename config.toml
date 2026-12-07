@@ -4,8 +4,9 @@ strict-sigcheck = false
 # Every enabled app is built in both variants, each in its own CI job:
 #   non-root: an installable APK (YouTube apps use GmsCore support, so install MicroG-RE too)
 #   root:     a Magisk/KernelSU/APatch module that mounts the patched APK over the stock app
-# Apps whose stock APK is only offered as a split bundle (.apkm) can't be root modules: their root job
-# says so and builds nothing. Set build-mode per app to override: "apk" (non-root only),
+# Apps that APKMirror only offers as split bundles (.apkm, e.g. Facebook, Instagram, X) get root modules too:
+# Morphe converts the bundle to one patched APK, and the module installs the bundle's original signed splits
+# for this CPU type before mounting it. Set build-mode per app to override: "apk" (non-root only),
 # "module" (root only) or "both". 'root-patcher-args' (per app) replaces patcher-args for root builds.
 build-mode = "both"
 # patcher = "auto"     # "auto" picks Morphe for .mpp patch releases and Reseam for .reseam ones. Can also be set per app.
@@ -167,6 +168,10 @@ patcher-args = "-e 'Custom branding name for Reddit' -OappName='Reddit Morphe'"
 [X-Twitter]
 enabled = true
 brand = "piko"
+# Non-root only (checked, not assumed): piko adds its settings screen (NewXSettingsActivity) and the download
+# folder picker to the manifest as new activities. A root module is mounted over the installed X, whose manifest
+# doesn't have them, so opening piko settings would crash X on root. (Root modules build fine: set "both" to try.)
+build-mode = "apk"
 # piko 3.12 has two patch sets: "Old patches" only for X 12.19.1-release.0 and "NewX:" patches for
 # X 12.45.1-prod.01+. The old pin 12.11.0-release.0 fits neither (piko refuses it: "Version 12.11.0 is a NewX").
 # "auto" takes the version piko supports, and Morphe applies only the patches made for it.
@@ -183,12 +188,60 @@ apkmirror-dlurl = "https://www.apkmirror.com/apk/x-corp/twitter"
 [Instagram]
 enabled = true
 brand = "piko"
+# Root works from the split bundle: the patches only add the app-icon picker activity (icon choice is the only
+# thing that doesn't work on root). The bundle has no arm64 split, so the patched APK keeps the native libraries.
 apkmirror-dlurl = "https://www.apkmirror.com/apk/instagram/instagram-instagram"
 arch = "arm64-v8a"
 patcher-args = "-e 'Theme' -Oamoled=true"
 
 [Instagram.patches]
 "github:crimera/piko" = { version = "dev" }
+
+# ==========================================
+# GBOARD (jasonwu1994/Gboard-patches, Morphe .mpp)
+# ==========================================
+# https://github.com/jasonwu1994/Gboard-patches - 48 patches for Gboard 18.5.4.993608717-release-arm64-v8a.
+# 'Package Rename' (on by default) installs it next to the official Gboard (dev.jason.com.google.android.inputmethod.latin).
+# Non-root only (checked, not assumed): the patches add 2 activities, 4 services, 1 receiver and 3 providers to
+# the manifest, among them the "Patches" settings screen that Gboard's settings open. A root module is mounted
+# over the installed Gboard, whose manifest doesn't have them, so the patch settings, FTP server and Web Clipboard
+# could not work on root. (root-patcher-args below keeps the package name if build-mode is ever set to "both".)
+[Gboard]
+enabled = true
+build-mode = "apk"
+app-name = "Gboard"
+brand = "gboard-patches"
+version = "auto"
+arch = "arm64-v8a"
+apkmirror-dlurl = "https://www.apkmirror.com/apk/google-inc/gboard/"
+root-patcher-args = "-d 'Package Rename'"
+
+[Gboard.patches]
+"github:jasonwu1994/Gboard-patches" = { version = "latest" }
+
+# ==========================================
+# FACEBOOK (SysAdminDoc/Hushfacebook, Morphe .mpp)
+# ==========================================
+# https://github.com/SysAdminDoc/Hushfacebook - 132 patches for Facebook 589.0.0.103.55, default selection.
+# APKMirror only has split bundles (.apkm) of Facebook: the arm64 one is labelled (120-480dpi), hence dpi.
+# The package name stays com.facebook.katana: uninstall Meta's Facebook before installing the non-root APK.
+# Root: Morphe converts the bundle to one patched APK; the module installs the original arm64 splits and mounts it.
+# Hushfacebook supports Root Mount installs: its settings open inside Facebook. Only the settings-file picker
+# (export/import), Share to chats, Open in Facebook and the photo search provider are new components that don't work on root.
+[Facebook-Hush]
+enabled = true
+app-name = "Facebook"
+brand = "hushfacebook"
+version = "auto"
+arch = "arm64-v8a"
+dpi = "120-480dpi"
+apkmirror-dlurl = "https://www.apkmirror.com/apk/facebook-2/facebook/"
+# Use Hushfacebook's own default selection: the builder would otherwise turn on 'GmsCore support'
+# (only for phones with microG-RE: without it Facebook's push notifications stop) and 'Disable Play Store updates'
+auto-patches = false
+
+[Facebook-Hush.patches]
+"github:SysAdminDoc/Hushfacebook" = { version = "latest" }
 
 [Google-Photos]
 enabled = false
