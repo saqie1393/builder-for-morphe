@@ -20,6 +20,7 @@ import zipfile
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from src.core.axml import AxmlError, added_components
 from src.core.config import BUILD_DIR, TEMP_DIR, AppEntry, Config
 from src.core.logger import IS_GITHUB, epr, is_interrupted, pr, wpr
 from src.core.module import abi_split_name, build_module
@@ -164,6 +165,9 @@ def _output_base(entry: AppEntry, arch: str, version: str, variant: str) -> str:
     """e.g. 'youtube-revanced-extended-nonroot-v21.39.525-all' or '...-root-v21.39.525-arm64-v8a'."""
     arch_f = arch.replace(" ", "")
     version_f = version.replace(" ", "").lstrip("v")
+    # Some versions already end in the CPU type (Gboard: 18.5.4.993608717-release-arm64-v8a): don't repeat it
+    if arch_f != "all" and version_f.endswith(f"-{arch_f}"):
+        version_f = version_f[: -len(arch_f) - 1]
     base_name = f"{entry.app_name.lower().replace(" ", "-")}-{entry.brand.lower().replace(" ", "-")}"
     return f"{base_name}-{variant}-v{version_f}-{arch_f}"
 
@@ -250,6 +254,23 @@ def _without_native_libs(apk: Path, out: Path) -> Path:
                 shutil.copyfileobj(src, dst)
     return out
 
+def _warn_added_components(table: str, stock_apk: Path, patched_apk: Path) -> None:
+    """
+    Log the app components the patches add to the manifest. A root module mounts the patched APK
+    over the installed app, and Android only registers the installed app's own components, so
+    features that need the added ones don't work on root (the rest of the patches still do).
+    """
+    try:
+        added = added_components(stock_apk, patched_apk)
+    except (AxmlError, KeyError, OSError, zipfile.BadZipFile, IndexError, ValueError) as exc:
+        wpr(f"'{table}' root module: could not compare the manifests ({exc})")
+        return
+    if added:
+        kinds = sorted({a.split(" ", 1)[0] for a in added})
+        shown = ", ".join(a.split(" ", 1)[1] for a in added if not a.startswith("activity-alias"))[:600]
+        wpr(f"'{table}' root module: the patches add {len(added)} manifest component(s) ({', '.join(kinds)}) that a root mount "
+            f"can't register, so the features that use them won't work on root: {shown or 'launcher icon aliases'}")
+
 def _build_root_module(entry: AppEntry, arch: str, version: str, force: bool, patcher: PatcherCLI, list_patches: str, dl_result: DownloadResult,
                        pkg_name: str, scrapers: dict[str, BaseScraper], version_code: str | None, strict_sigcheck: bool) -> Path:
     if reason := root_unsupported_reason(dl_result):
@@ -274,6 +295,7 @@ def _build_root_module(entry: AppEntry, arch: str, version: str, force: bool, pa
         except MountUnsupportedError as exc:
             raise RootUnsupportedError(str(exc)) from exc
         try:
+            _warn_added_components(entry.table, dl_result.path, patched_apk)
             return build_module(patched_apk, out_zip, stock_apk=dl_result.path, arch=arch, pkg_name=pkg_name, version=version, app_name=entry.app_name, brand=entry.brand)
         finally:
             patched_apk.unlink(missing_ok=True)
@@ -295,6 +317,7 @@ def _build_root_module(entry: AppEntry, arch: str, version: str, force: bool, pa
         except MountUnsupportedError as exc:
             raise RootUnsupportedError(str(exc)) from exc
         try:
+            _warn_added_components(entry.table, dl_result.path, patched_apk)
             return build_module(patched_apk, out_zip, stock_splits=splits, arch=arch, pkg_name=pkg_name, version=version, app_name=entry.app_name, brand=entry.brand)
         finally:
             patched_apk.unlink(missing_ok=True)

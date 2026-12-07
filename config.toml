@@ -194,11 +194,14 @@ patcher-args = "-e 'Theme' -Oamoled=true"
 # GBOARD (jasonwu1994/Gboard-patches, Morphe .mpp)
 # ==========================================
 # https://github.com/jasonwu1994/Gboard-patches - 48 patches for Gboard 18.5.4.993608717-release-arm64-v8a.
-# Non-root: 'Package Rename' (on by default) installs it next to the official Gboard
-# (dev.jason.com.google.android.inputmethod.latin). Root: the module is mounted over the installed Gboard,
-# so the package name must stay the same and 'Package Rename' is turned off there.
+# 'Package Rename' (on by default) installs it next to the official Gboard (dev.jason.com.google.android.inputmethod.latin).
+# Non-root only (checked, not assumed): the patches add 2 activities, 4 services, 1 receiver and 3 providers to
+# the manifest, among them the "Patches" settings screen that Gboard's settings open. A root module is mounted
+# over the installed Gboard, whose manifest doesn't have them, so the patch settings, FTP server and Web Clipboard
+# could not work on root. (root-patcher-args below keeps the package name if build-mode is ever set to "both".)
 [Gboard]
 enabled = true
+build-mode = "apk"
 app-name = "Gboard"
 brand = "gboard-patches"
 version = "auto"
