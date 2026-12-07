@@ -4,8 +4,9 @@ strict-sigcheck = false
 # Every enabled app is built in both variants, each in its own CI job:
 #   non-root: an installable APK (YouTube apps use GmsCore support, so install MicroG-RE too)
 #   root:     a Magisk/KernelSU/APatch module that mounts the patched APK over the stock app
-# Apps whose stock APK is only offered as a split bundle (.apkm) can't be root modules: their root job
-# says so and builds nothing. Set build-mode per app to override: "apk" (non-root only),
+# Apps that APKMirror only offers as split bundles (.apkm, e.g. Facebook, Instagram, X) get root modules too:
+# Morphe converts the bundle to one patched APK, and the module installs the bundle's original signed splits
+# for this CPU type before mounting it. Set build-mode per app to override: "apk" (non-root only),
 # "module" (root only) or "both". 'root-patcher-args' (per app) replaces patcher-args for root builds.
 build-mode = "both"
 # patcher = "auto"     # "auto" picks Morphe for .mpp patch releases and Reseam for .reseam ones. Can also be set per app.
@@ -218,7 +219,7 @@ root-patcher-args = "-d 'Package Rename'"
 # https://github.com/SysAdminDoc/Hushfacebook - 132 patches for Facebook 589.0.0.103.55, default selection.
 # APKMirror only has split bundles (.apkm) of Facebook: the arm64 one is labelled (120-480dpi), hence dpi.
 # The package name stays com.facebook.katana: uninstall Meta's Facebook before installing the non-root APK.
-# A root module needs a full stock APK, so the root job reports "not supported" for Facebook.
+# Root: Morphe converts the bundle to one patched APK; the module installs the original arm64 splits and mounts it.
 [Facebook-Hush]
 enabled = true
 app-name = "Facebook"

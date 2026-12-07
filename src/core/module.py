@@ -32,7 +32,8 @@ exit 0
 # Shared helpers, prepended to every script below.
 _COMMON = """PKG_NAME=__PKG__
 PKG_VER='__VER__'
-# full = the app must be installed from one full APK; split = from split APKs (native libraries in the ABI split)
+# full = the app must be installed from one full APK; split = the module carries the original split APKs
+# (ABI_SPLIT set: the native libraries are in that split, and the patched APK has none)
 STOCK_MODE=__MODE__
 ABI_SPLIT=__ABI_SPLIT__
 
@@ -54,7 +55,9 @@ has_abi_split() {
 # Whether the patched APK can be mounted over the installed app as it is now
 install_ok() {
   if [ "$STOCK_MODE" = split ]; then
-    [ "$(count_apks)" -gt 1 ] && has_abi_split
+    # With ABI_SPLIT the patched APK has no native libraries: the installed app must have that split.
+    # Without it the patched APK carries the libraries, so any install of the right version will do.
+    has_abi_split
   else
     [ "$(count_apks)" -eq 1 ]
   fi
@@ -228,8 +231,7 @@ def abi_split_name(arch: str) -> str:
     """File name of the split APK that holds the native libraries of one CPU type, e.g. split_config.arm64_v8a.apk."""
     return f"split_config.{arch.replace('-', '_')}.apk"
 
-def _render(template: str, pkg_name: str, version: str, stock_mode: str = "full", arch: str = "") -> str:
-    abi_split = abi_split_name(arch) if stock_mode == "split" else ""
+def _render(template: str, pkg_name: str, version: str, stock_mode: str = "full", arch: str = "", abi_split: str = "") -> str:
     common = (_COMMON.replace("__PKG__", pkg_name).replace("__VER__", version.replace("'", ""))
               .replace("__MODE__", stock_mode).replace("__ABI_SPLIT__", abi_split))
     return (template.replace("__COMMON__", common)
@@ -252,10 +254,13 @@ def build_module(patched_apk: Path, out_zip: Path, *, stock_apk: Path | None = N
         raise ValueError("Give either a full stock APK or the stock split APKs")
     if stock_apk is not None and stock_apk.suffix != ".apk":
         raise ValueError(f"Root modules need a full stock APK, got '{stock_apk.name}'")
+    abi_split = ""
     if stock_splits is not None:
         names = {p.name for p in stock_splits}
-        if "base.apk" not in names or abi_split_name(arch) not in names:
-            raise ValueError(f"The stock splits need base.apk and {abi_split_name(arch)}, got: {', '.join(sorted(names))}")
+        if "base.apk" not in names:
+            raise ValueError(f"The stock splits need base.apk, got: {', '.join(sorted(names))}")
+        # Without a CPU split the libraries are in base.apk, and the patched APK carries them too
+        abi_split = abi_split_name(arch) if abi_split_name(arch) in names else ""
     stock_mode = "split" if stock_splits is not None else "full"
 
     version_code = int(datetime.now(UTC).strftime("%Y%m%d%H"))
@@ -281,7 +286,7 @@ def build_module(patched_apk: Path, out_zip: Path, *, stock_apk: Path | None = N
             zf.writestr(info, text.replace("\r\n", "\n"))
 
         def render(template: str) -> str:
-            return _render(template, pkg_name, version, stock_mode, arch)
+            return _render(template, pkg_name, version, stock_mode, arch, abi_split)
 
         add_text("META-INF/com/google/android/update-binary", _UPDATE_BINARY, 0o755)
         add_text("META-INF/com/google/android/updater-script", "#MAGISK\n")
