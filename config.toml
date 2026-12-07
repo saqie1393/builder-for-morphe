@@ -170,7 +170,8 @@ enabled = true
 brand = "piko"
 # Non-root only (checked, not assumed): piko adds its settings screen (NewXSettingsActivity) and the download
 # folder picker to the manifest as new activities. A root module is mounted over the installed X, whose manifest
-# doesn't have them, so opening piko settings would crash X on root. (Root modules build fine: set "both" to try.)
+# doesn't have them, so piko settings can't open on root (piko then only shows "settings open failed"), and
+# the patches would run with their default values only. Root modules build fine: set "both" to try them.
 build-mode = "apk"
 # piko 3.12 has two patch sets: "Old patches" only for X 12.19.1-release.0 and "NewX:" patches for
 # X 12.45.1-prod.01+. The old pin 12.11.0-release.0 fits neither (piko refuses it: "Version 12.11.0 is a NewX").
