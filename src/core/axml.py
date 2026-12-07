@@ -19,7 +19,6 @@ _RES_XML = 0x0003
 _RES_XML_RESOURCE_MAP = 0x0180
 _RES_XML_START_ELEMENT = 0x0102
 _UTF8_FLAG = 0x100
-_ANDROID_NAME_ATTR = 0x01010003  # android:name
 _TYPE_STRING = 0x03
 _NO_ENTRY = 0xFFFFFFFF
 
@@ -58,14 +57,26 @@ def _read_strings(data: bytes, start: int) -> list[str]:
     return out
 
 
-def manifest_components(data: bytes) -> set[tuple[str, str]]:
-    """(tag, android:name) of every component declared in a binary AndroidManifest.xml."""
+# android: attribute resource ids, used when a minified manifest strips the attribute names
+_ATTR_IDS = {
+    0x01010000: "theme", 0x01010003: "name", 0x01010006: "permission", 0x0101000E: "enabled",
+    0x01010010: "exported", 0x01010011: "process", 0x01010012: "taskAffinity",
+    0x01010018: "authorities", 0x0101001D: "launchMode", 0x0101001E: "screenOrientation",
+    0x0101001F: "configChanges", 0x01010202: "targetActivity", 0x0101057A: "appComponentFactory",
+}
+_TYPE_INT_BOOLEAN = 0x12
+
+
+def manifest_elements(data: bytes) -> list[tuple[str, dict[str, str | int]]]:
+    """Every start element of a binary AndroidManifest.xml, in order, as (tag, {attr: value}).
+
+    String values come back as str; numbers, booleans (0 or 1) and resource references as int.
+    """
     if len(data) < 8 or struct.unpack_from("<H", data, 0)[0] != _RES_XML:
         raise AxmlError("not a binary XML file")
     strings: list[str] = []
     res_map: tuple[int, ...] = ()
-    components: set[tuple[str, str]] = set()
-    package = ""
+    out: list[tuple[str, dict[str, str | int]]] = []
     pos = struct.unpack_from("<H", data, 2)[0]
     while pos + 8 <= len(data):
         ctype, header_size, size = struct.unpack_from("<HHI", data, pos)
@@ -79,28 +90,39 @@ def manifest_components(data: bytes) -> set[tuple[str, str]]:
             ext = pos + header_size
             _, name_idx, attr_start, attr_size, attr_count = struct.unpack_from("<IIHHH", data, ext)
             tag = strings[name_idx] if name_idx < len(strings) else ""
-            if tag == "manifest":
-                for i in range(attr_count):
-                    a = ext + attr_start + i * attr_size
-                    _, a_name, raw, _, _, dtype, value = struct.unpack_from("<IIIHBBI", data, a)
-                    if a_name < len(strings) and strings[a_name] == "package" and raw < len(strings):
-                        package = strings[raw]
-            elif tag in COMPONENT_TAGS:
-                for i in range(attr_count):
-                    a = ext + attr_start + i * attr_size
-                    _, a_name, raw, _, _, dtype, value = struct.unpack_from("<IIIHBBI", data, a)
-                    is_name = (a_name < len(res_map) and res_map[a_name] == _ANDROID_NAME_ATTR) or \
-                        (a_name < len(strings) and strings[a_name] == "name")
-                    if not is_name:
-                        continue
-                    if raw != _NO_ENTRY and raw < len(strings):
-                        components.add((tag, strings[raw]))
-                    elif dtype == _TYPE_STRING and value < len(strings):
-                        components.add((tag, strings[value]))
-                    break
+            attrs: dict[str, str | int] = {}
+            for i in range(attr_count):
+                a = ext + attr_start + i * attr_size
+                _, a_name, raw, _, _, dtype, value = struct.unpack_from("<IIIHBBI", data, a)
+                key = _ATTR_IDS.get(res_map[a_name]) if a_name < len(res_map) else None
+                if key is None:
+                    key = strings[a_name] if a_name < len(strings) else ""
+                if raw != _NO_ENTRY and raw < len(strings):
+                    attrs[key] = strings[raw]
+                elif dtype == _TYPE_STRING and value < len(strings):
+                    attrs[key] = strings[value]
+                elif dtype == _TYPE_INT_BOOLEAN:
+                    attrs[key] = 1 if value else 0
+                else:
+                    attrs[key] = value
+            out.append((tag, attrs))
         pos += size
-    # ".Foo" and "Foo" are relative to the manifest's package
-    return {(tag, package + name if name.startswith(".") else name if "." in name else f"{package}.{name}") for tag, name in components}
+    return out
+
+
+def full_class_name(package: str, name: str) -> str:
+    """'.Foo' and 'Foo' are relative to the manifest's package."""
+    if name.startswith("."):
+        return package + name
+    return name if "." in name else f"{package}.{name}"
+
+
+def manifest_components(data: bytes) -> set[tuple[str, str]]:
+    """(tag, android:name) of every component declared in a binary AndroidManifest.xml."""
+    elements = manifest_elements(data)
+    package = next((str(a.get("package", "")) for t, a in elements if t == "manifest"), "")
+    return {(tag, full_class_name(package, str(a["name"]))) for tag, a in elements
+            if tag in COMPONENT_TAGS and isinstance(a.get("name"), str)}
 
 
 def apk_components(apk: Path) -> set[tuple[str, str]]:

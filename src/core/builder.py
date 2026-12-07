@@ -15,6 +15,7 @@ import hashlib
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import zipfile
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
@@ -40,6 +41,7 @@ from src.core.reseam import (
     ReseamSigning,
     prepare_reseam_signing,
 )
+from src.core.rootbridge import BridgeError, apply_bridge, ensure_smali, plan_bridge
 from src.scrapers.base import BaseScraper, DownloadResult, ScraperError
 
 _failed_signatures: set[str] = set()
@@ -273,14 +275,15 @@ def _without_native_libs(apk: Path, out: Path) -> Path:
                 shutil.copyfileobj(src, dst)
     return out
 
-def _warn_added_components(table: str, stock_apk: Path, patched_apk: Path) -> None:
+def _warn_added_components(table: str, stock_apk: Path, patched_apk: Path, bridged: frozenset[str] = frozenset()) -> None:
     """
     Log the app components the patches add to the manifest. A root module mounts the patched APK
     over the installed app, and Android only registers the installed app's own components, so
     features that need the added ones don't work on root (the rest of the patches still do).
+    Components the root bridge handles are left out.
     """
     try:
-        added = added_components(stock_apk, patched_apk)
+        added = [a for a in added_components(stock_apk, patched_apk) if a not in bridged]
     except (AxmlError, KeyError, OSError, zipfile.BadZipFile, IndexError, ValueError) as exc:
         wpr(f"'{table}' root module: could not compare the manifests ({exc})")
         return
@@ -290,8 +293,38 @@ def _warn_added_components(table: str, stock_apk: Path, patched_apk: Path) -> No
         wpr(f"'{table}' root module: the patches add {len(added)} manifest component(s) ({', '.join(kinds)}) that a root mount "
             f"can't register, so the features that use them won't work on root: {shown or 'launcher icon aliases'}")
 
+def _root_bridge(entry: AppEntry, stock_apk: Path, patched_apk: Path, net: NetworkManager, tmp_dir: Path) -> tuple[Path, frozenset[str]]:
+    """
+    With root-bridge on, rewrite the patched APK so the components its patches add work on root.
+    Returns the APK to mount and the components bridged. If the bridge can't be built the plain
+    patched APK is used (the added components then just don't work, as without the bridge).
+    """
+    if not entry.root_bridge:
+        return patched_apk, frozenset()
+    try:
+        plan = plan_bridge(stock_apk, patched_apk)
+        if not plan.bridged:
+            pr(f"'{entry.table}' root bridge: the patches add no activity, receiver or provider, nothing to bridge")
+            return patched_apk, frozenset()
+        pr(f"'{entry.table}' root bridge: " + "; ".join(
+            [f"{t} -> {h}" for t, h in {**plan.activities, **plan.receivers}.items()] + [f"provider {p}" for p in plan.providers]))
+        jars = ensure_smali(net)
+        work = tmp_dir / "bridge"
+        work.mkdir()
+        out = patched_apk.with_name(patched_apk.stem + "-bridged.apk")
+        try:
+            apply_bridge(patched_apk, out, plan, jars, work)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        patched_apk.unlink(missing_ok=True)
+        return out, frozenset(plan.bridged)
+    except (BridgeError, AxmlError, NetworkError, OSError, zipfile.BadZipFile, KeyError, IndexError, ValueError, subprocess.SubprocessError) as exc:
+        wpr(f"'{entry.table}' root bridge failed, the module is built without it: {exc}")
+        return patched_apk, frozenset()
+
 def _build_root_module(entry: AppEntry, arch: str, version: str, force: bool, patcher: PatcherCLI, list_patches: str, dl_result: DownloadResult,
-                       pkg_name: str, scrapers: dict[str, BaseScraper], version_code: str | None, strict_sigcheck: bool) -> Path:
+                       pkg_name: str, scrapers: dict[str, BaseScraper], version_code: str | None, strict_sigcheck: bool,
+                       net: NetworkManager) -> Path:
     if reason := root_unsupported_reason(dl_result, patcher):
         raise RootUnsupportedError(reason)
     out_zip = BUILD_DIR / f"{_output_base(entry, arch, version, 'root')}.zip"
@@ -317,7 +350,9 @@ def _build_root_module(entry: AppEntry, arch: str, version: str, force: bool, pa
         except MountUnsupportedError as exc:
             raise RootUnsupportedError(str(exc)) from exc
         try:
-            _warn_added_components(entry.table, dl_result.path, patched_apk)
+            with tempfile.TemporaryDirectory(dir=TEMP_DIR) as tmp:
+                patched_apk, bridged = _root_bridge(entry, dl_result.path, patched_apk, net, Path(tmp))
+            _warn_added_components(entry.table, dl_result.path, patched_apk, bridged)
             return build_module(patched_apk, out_zip, stock_apk=dl_result.path, arch=arch, pkg_name=pkg_name, version=version, app_name=entry.app_name, brand=entry.brand)
         finally:
             patched_apk.unlink(missing_ok=True)
@@ -347,7 +382,8 @@ def _build_root_module(entry: AppEntry, arch: str, version: str, force: bool, pa
         except MountUnsupportedError as exc:
             raise RootUnsupportedError(str(exc)) from exc
         try:
-            _warn_added_components(entry.table, splits_dir / "base.apk", patched_apk)
+            patched_apk, bridged = _root_bridge(entry, splits_dir / "base.apk", patched_apk, net, tmp_dir)
+            _warn_added_components(entry.table, splits_dir / "base.apk", patched_apk, bridged)
             return build_module(patched_apk, out_zip, stock_splits=splits, arch=arch, pkg_name=pkg_name, version=version, app_name=entry.app_name, brand=entry.brand)
         finally:
             patched_apk.unlink(missing_ok=True)
@@ -397,7 +433,7 @@ def _build_single(entry: AppEntry, arch: str, label: str, net: NetworkManager, p
 
     if "root" in entry.variants:
         try:
-            zip_output = _build_root_module(entry, arch, version, force, patcher, list_patches, dl_result, pkg_name, scrapers, vcode, strict_sigcheck)
+            zip_output = _build_root_module(entry, arch, version, force, patcher, list_patches, dl_result, pkg_name, scrapers, vcode, strict_sigcheck, net)
             pr(f"Built {label} root module: '{zip_output}'")
             lines.append(f"- 🟢 » {label} (root module): {_release_link(zip_output.name, version)}{_file_info(zip_output)}")
         except RootUnsupportedError as exc:

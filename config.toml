@@ -168,11 +168,13 @@ patcher-args = "-e 'Custom branding name for Reddit' -OappName='Reddit Morphe'"
 [X-Twitter]
 enabled = true
 brand = "piko"
-# Non-root only (checked, not assumed): piko adds its settings screen (NewXSettingsActivity) and the download
-# folder picker to the manifest as new activities. A root module is mounted over the installed X, whose manifest
-# doesn't have them, so piko settings can't open on root (piko then only shows "settings open failed"), and
-# the patches would run with their default values only. Root modules build fine: set "both" to try them.
-build-mode = "apk"
+# piko adds its settings screen (NewXSettingsActivity), the download folder picker and 4 download/crash
+# notification receivers to the manifest. A root module is mounted over the installed X, whose manifest doesn't
+# have them, so without help piko settings can't open on root ("settings open failed").
+# root-bridge rewrites the root module's code so they run through existing X components instead
+# (see src/core/rootbridge.py). Set root-bridge = false to build the root module without it.
+build-mode = "both"
+root-bridge = true
 # piko 3.12 has two patch sets: "Old patches" only for X 12.19.1-release.0 and "NewX:" patches for
 # X 12.45.1-prod.01+. The old pin 12.11.0-release.0 fits neither (piko refuses it: "Version 12.11.0 is a NewX").
 # "auto" takes the version piko supports, and Morphe applies only the patches made for it.
@@ -203,13 +205,15 @@ patcher-args = "-e 'Theme' -Oamoled=true"
 # ==========================================
 # https://github.com/jasonwu1994/Gboard-patches - 48 patches for Gboard 18.5.4.993608717-release-arm64-v8a.
 # 'Package Rename' (on by default) installs it next to the official Gboard (dev.jason.com.google.android.inputmethod.latin).
-# Non-root only (checked, not assumed): the patches add 2 activities, 4 services, 1 receiver and 3 providers to
-# the manifest, among them the "Patches" settings screen that Gboard's settings open. A root module is mounted
-# over the installed Gboard, whose manifest doesn't have them, so the patch settings, FTP server and Web Clipboard
-# could not work on root. (root-patcher-args below keeps the package name if build-mode is ever set to "both".)
+# The patches add 2 activities, 4 services, 1 receiver and 3 providers to the manifest, among them the "Patches"
+# settings screen that Gboard's settings open. root-patcher-args keeps the package name for the root module.
 [Gboard]
 enabled = true
-build-mode = "apk"
+# Root: Gboard Patches adds its settings screen, providers, services and tiles to the manifest. root-bridge makes
+# the settings screen and the settings/flag providers work on root. Its services (LAN FTP server, web clipboard
+# sync), quick settings tiles and new permissions can't work on a root install: use the non-root APK for those.
+build-mode = "both"
+root-bridge = true
 app-name = "Gboard"
 brand = "gboard-patches"
 version = "auto"

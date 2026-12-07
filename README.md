@@ -75,6 +75,7 @@ The builder picks the patcher from the files a patch release ships (`patcher = "
 | **anddea patches** | ReVanced Extended patches (Morphe up to v4.x, Reseam from v5.0.0) | [anddea/revanced-patches](https://github.com/anddea/revanced-patches) | GPL-3.0 |
 | **RVX patches (lavinhoque33 fork)** | ReVanced Extended patches for YouTube / YT Music used by this config (Morphe `.mpp`, root-mount compatible) | [lavinhoque33/revanced-patches](https://github.com/lavinhoque33/revanced-patches) | GPL-3.0 |
 | **Gboard patches** | Gboard patches used by this config (Morphe `.mpp`) | [jasonwu1994/Gboard-patches](https://github.com/jasonwu1994/Gboard-patches) | GPL-3.0 |
+| **smali / baksmali** | Rewrites root module code for `root-bridge` (downloaded from Maven Central, SHA-256 pinned) | [JesusFreke/smali](https://github.com/JesusFreke/smali) | BSD-3-Clause |
 | **Hushfacebook** | Facebook patches used by this config (Morphe `.mpp`) | [SysAdminDoc/Hushfacebook](https://github.com/SysAdminDoc/Hushfacebook) | GPL-3.0 |
 | **Telethon** | Uploading files over 50 MB to Telegram (MTProto) | [telethon.dev](https://telethon.dev) · [Docs](https://docs.telethon.dev) · [Source (Codeberg)](https://codeberg.org/Lonami/Telethon) | MIT |
 | **Telegram API** | `TG_API_ID` / `TG_API_HASH` for Telethon | [my.telegram.org](https://my.telegram.org) · [Creating your Telegram application](https://core.telegram.org/api/obtaining_api_id) · [Bot API](https://core.telegram.org/bots/api) | - |

@@ -38,7 +38,7 @@ VALID_ROOT_STOCK: frozenset[str] = frozenset({"full", "split"})
 _KNOWN_APP_KEYS: frozenset[str] = frozenset({
     "app-name", "brand", "arch", "dpi", "version", "patcher-args", "patches", "exclusive-patches",
     "cli-source", "cli-version", "skip-sigcheck", "enabled", "changelog-keywords", "build-mode",
-    "patcher", "reseam-cli-source", "reseam-cli-version", "root-patcher-args", "root-stock", "auto-patches",
+    "patcher", "reseam-cli-source", "reseam-cli-version", "root-patcher-args", "root-stock", "auto-patches", "root-bridge",
     *(f"{src}-dlurl" for src in SOURCES),
 })
 
@@ -88,6 +88,9 @@ class AppEntry:
     # Let the builder turn on GmsCore support (non-root) and Disable Play Store updates by itself.
     # false = use the patch source's own default selection (root builds still turn GmsCore support off)
     auto_patches: bool = True
+    # Root module: rewrite the app's code so that the activities, receivers and content providers
+    # the patches add to the manifest work without being registered (see src/core/rootbridge.py)
+    root_bridge: bool = False
 
     @property
     def variants(self) -> tuple[str, ...]:
@@ -214,5 +217,6 @@ def parse_app_entries(data: dict[str, object], main: Config) -> list[AppEntry]:
             root_patcher_args=shlex.split(str(t["root-patcher-args"])) if "root-patcher-args" in t else None,
             root_stock=_parse_root_stock(t.get("root-stock", "full"), table_name, arch),
             auto_patches=_parse_bool(t, "auto-patches", True),
+            root_bridge=_parse_bool(t, "root-bridge", False),
         ))
     return entries
