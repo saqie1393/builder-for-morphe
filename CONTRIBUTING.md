@@ -109,6 +109,7 @@ apkmirror-dlurl = "https://www.apkmirror.com/apk/inc/app"
 | `enabled` | Set to `false` to skip this entry | `true` | Per-app |
 | `build-mode` | `apk` (non-root APK), `module` (root module zip for Magisk / KernelSU / APatch) or `both` (each in its own CI job) | `apk` (this repo's `config.toml` sets `both`) | Global / Per-app |
 | `root-patcher-args` | patcher-args for the root variant only (replaces `patcher-args` there) | same as `patcher-args` | Per-app |
+| `auto-patches` | Let the builder turn on the GmsCore/MicroG patch (non-root) and `Disable Play Store updates` by itself. `false` keeps the patch source's own default selection (root builds still turn GmsCore support off) | `true` | Per-app |
 | `root-stock` | How the root module carries the original app: `full` (one full stock APK) or `split` (original split APKs for one CPU type, patched APK without native libraries: much smaller) | `full` | Per-app |
 | `patcher` | `auto` (Morphe for `.mpp` releases, Reseam for `.reseam` releases), `morphe` or `reseam` (fail if the patches don't match) | `auto` | Global / Per-app |
 | `reseam-cli-source` | GitHub or GitLab repo for the Reseam CLI | `github:reseam/reseam` | Global / Per-app |

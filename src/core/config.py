@@ -38,7 +38,7 @@ VALID_ROOT_STOCK: frozenset[str] = frozenset({"full", "split"})
 _KNOWN_APP_KEYS: frozenset[str] = frozenset({
     "app-name", "brand", "arch", "dpi", "version", "patcher-args", "patches", "exclusive-patches",
     "cli-source", "cli-version", "skip-sigcheck", "enabled", "changelog-keywords", "build-mode",
-    "patcher", "reseam-cli-source", "reseam-cli-version", "root-patcher-args", "root-stock",
+    "patcher", "reseam-cli-source", "reseam-cli-version", "root-patcher-args", "root-stock", "auto-patches",
     *(f"{src}-dlurl" for src in SOURCES),
 })
 
@@ -85,6 +85,9 @@ class AppEntry:
     # patcher-args for the root (module) variant; None = same as patcher_args
     root_patcher_args: list[str] | None = None
     root_stock: str = "full"
+    # Let the builder turn on GmsCore support (non-root) and Disable Play Store updates by itself.
+    # false = use the patch source's own default selection (root builds still turn GmsCore support off)
+    auto_patches: bool = True
 
     @property
     def variants(self) -> tuple[str, ...]:
@@ -210,5 +213,6 @@ def parse_app_entries(data: dict[str, object], main: Config) -> list[AppEntry]:
             reseam_cli_version=str(t.get("reseam-cli-version", main.reseam_cli_version)),
             root_patcher_args=shlex.split(str(t["root-patcher-args"])) if "root-patcher-args" in t else None,
             root_stock=_parse_root_stock(t.get("root-stock", "full"), table_name, arch),
+            auto_patches=_parse_bool(t, "auto-patches", True),
         ))
     return entries

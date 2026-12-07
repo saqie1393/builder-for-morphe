@@ -171,7 +171,7 @@ def _apply_patch(entry: AppEntry, arch: str, version: str, force: bool, patcher:
     auto_patches = patcher.resolve_auto_patches(list_patches)
     # Root builds can have their own patcher-args (root-patcher-args), e.g. without GmsCore options
     extra_args = entry.root_patcher_args if root and entry.root_patcher_args is not None else entry.patcher_args
-    final_args = patcher.build_patch_args(patches=entry.patches, extra_args=extra_args, arch=arch, auto_patches=auto_patches, exclusive=entry.exclusive_patches, force=force, root=root)
+    final_args = patcher.build_patch_args(patches=entry.patches, extra_args=extra_args, arch=arch, auto_patches=auto_patches, exclusive=entry.exclusive_patches, force=force, root=root, enable_auto=entry.auto_patches)
     apk_name = f"{_output_base(entry, arch, version, 'root' if root else 'nonroot')}{patcher.output_ext(dl_result.is_bundle)}"
     patched_apk = TEMP_DIR / apk_name
 
